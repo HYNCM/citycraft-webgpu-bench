@@ -71,3 +71,22 @@ export {
   type AssessmentRunnerCallbacks,
   type EvaluateCapacityStatusInput,
 } from './assessment-runner.js';
+export {
+  ALL_CEILING_PROBES,
+  CEILING_PROBE_META,
+  DEFAULT_CEILING_CONFIG,
+  extractHardwareLimitsSummary,
+  loadLatestCeilingReport,
+  ResourceCeilingProber,
+  saveLatestCeilingReport,
+  type CeilingCriterion,
+  type CeilingProbeCallbacks,
+  type CeilingProbeConfig,
+  type CeilingProbeId,
+  type CeilingProbeMeta,
+  type CeilingProbeResult,
+  type CeilingStatus,
+  type CeilingStepMeasurement,
+  type HardwareLimitsSummary,
+  type ResourceCeilingReport,
+} from './resource-ceiling.js';

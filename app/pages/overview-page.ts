@@ -10,7 +10,7 @@ import {
 
 export interface OverviewPageCallbacks {
   onStartAssessment: () => void;
-  onGoToPage: (page: 'runner' | 'capacity' | 'diagnosis' | 'report' | 'settings') => void;
+  onGoToPage: (page: 'runner' | 'ceiling' | 'capacity' | 'diagnosis' | 'report' | 'settings') => void;
   onOpenDeviceModal: () => void;
   onRerunPreflight: () => void;
 }
@@ -74,6 +74,7 @@ export class OverviewPage {
           <p class="page-desc">WebGPU 城市渲染与计算容量自动化实验室 — 真实硬件实测，零模拟数据。</p>
         </div>
         <div class="page-actions">
+          <button type="button" class="btn btn-ghost" data-action="go-ceiling">探测资源上限</button>
           <button type="button" class="btn btn-ghost" data-action="go-settings">调整测试配置</button>
           <button
             type="button"
@@ -263,6 +264,11 @@ export class OverviewPage {
     this.container
       .querySelector('[data-action="start-assessment"]')
       ?.addEventListener('click', () => this.callbacks.onStartAssessment());
+    this.container
+      .querySelectorAll('[data-action="go-ceiling"]')
+      .forEach((el) =>
+        el.addEventListener('click', () => this.callbacks.onGoToPage('ceiling')),
+      );
     this.container
       .querySelectorAll('[data-action="go-settings"]')
       .forEach((el) =>

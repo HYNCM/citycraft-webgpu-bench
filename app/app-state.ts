@@ -13,6 +13,13 @@ import {
   type PreflightResult,
   type TestModePreset,
 } from '../benchmarks/assessment-types.js';
+import {
+  DEFAULT_CEILING_CONFIG,
+  type CeilingProbeConfig,
+  type CeilingProbeId,
+  type CeilingStepMeasurement,
+  type ResourceCeilingReport,
+} from '../benchmarks/resource-ceiling.js';
 import type {
   BenchmarkReportV1,
   DeviceReport,
@@ -31,6 +38,7 @@ import type {
 export type PageId =
   | 'overview'
   | 'runner'
+  | 'ceiling'
   | 'capacity'
   | 'diagnosis'
   | 'report'
@@ -67,6 +75,16 @@ export interface AppState {
   logs: LogEntry[];
 
   assessmentReport: AssessmentReportV1 | null;
+
+  // Resource Ceiling Prober state
+  ceilingRunning: boolean;
+  ceilingConfig: CeilingProbeConfig;
+  ceilingCurrentProbeId: CeilingProbeId | null;
+  ceilingProgressPct: number;
+  ceilingLogs: LogEntry[];
+  ceilingLiveSteps: Partial<Record<CeilingProbeId, CeilingStepMeasurement[]>>;
+  ceilingReport: ResourceCeilingReport | null;
+  selectedCeilingChartProbe: CeilingProbeId;
 
   // Legacy compatibility fields for unimported app/panels/*.ts
   deviceDetailsExpanded: boolean;
@@ -181,6 +199,19 @@ export class AppStateStore {
       logs: [],
 
       assessmentReport: null,
+
+      ceilingRunning: false,
+      ceilingConfig: {
+        ...DEFAULT_CEILING_CONFIG,
+        resolution: [DEFAULT_CEILING_CONFIG.resolution[0], DEFAULT_CEILING_CONFIG.resolution[1]],
+        probes: [...DEFAULT_CEILING_CONFIG.probes],
+      },
+      ceilingCurrentProbeId: null,
+      ceilingProgressPct: 0,
+      ceilingLogs: [],
+      ceilingLiveSteps: {},
+      ceilingReport: null,
+      selectedCeilingChartProbe: 'max-buildings',
 
       deviceDetailsExpanded: false,
       running: false,
@@ -440,6 +471,85 @@ export class AppStateStore {
       frameTimeHistory: [],
       logs: [],
     };
+    this.emit();
+  }
+
+  setCeilingConfig(patch: Partial<CeilingProbeConfig>): void {
+    this.state = {
+      ...this.state,
+      ceilingConfig: {
+        ...this.state.ceilingConfig,
+        ...patch,
+        resolution: patch.resolution
+          ? [patch.resolution[0], patch.resolution[1]]
+          : this.state.ceilingConfig.resolution,
+        probes: patch.probes
+          ? [...patch.probes]
+          : this.state.ceilingConfig.probes,
+      },
+    };
+    this.emit();
+  }
+
+  setCeilingRunning(running: boolean, currentProbeId: CeilingProbeId | null = null, progressPct?: number): void {
+    this.state = {
+      ...this.state,
+      ceilingRunning: running,
+      ceilingCurrentProbeId: currentProbeId,
+      ceilingProgressPct:
+        progressPct !== undefined ? progressPct : running ? this.state.ceilingProgressPct : 100,
+    };
+    this.emit();
+  }
+
+  resetCeilingRunState(): void {
+    this.state = {
+      ...this.state,
+      ceilingRunning: true,
+      ceilingCurrentProbeId: null,
+      ceilingProgressPct: 0,
+      ceilingLogs: [],
+      ceilingLiveSteps: {},
+    };
+    this.emit();
+  }
+
+  recordCeilingStep(probeId: CeilingProbeId, step: CeilingStepMeasurement): void {
+    const existing = this.state.ceilingLiveSteps[probeId] ?? [];
+    this.state = {
+      ...this.state,
+      ceilingLiveSteps: {
+        ...this.state.ceilingLiveSteps,
+        [probeId]: [...existing, step],
+      },
+      selectedCeilingChartProbe: probeId,
+    };
+    this.emit();
+  }
+
+  addCeilingLog(level: LogEntry['level'], message: string): void {
+    const entry: LogEntry = { time: formatLogTime(), level, message };
+    const next = [...this.state.ceilingLogs, entry];
+    if (next.length > MAX_LOG_ENTRIES) {
+      next.splice(0, next.length - MAX_LOG_ENTRIES);
+    }
+    this.state = { ...this.state, ceilingLogs: next };
+    this.emit();
+  }
+
+  setCeilingReport(report: ResourceCeilingReport): void {
+    const firstId = report.results[0]?.id ?? this.state.selectedCeilingChartProbe;
+    this.state = {
+      ...this.state,
+      ceilingReport: report,
+      selectedCeilingChartProbe: firstId,
+    };
+    this.emit();
+  }
+
+  setSelectedCeilingChartProbe(probeId: CeilingProbeId): void {
+    if (this.state.selectedCeilingChartProbe === probeId) return;
+    this.state = { ...this.state, selectedCeilingChartProbe: probeId };
     this.emit();
   }
 }

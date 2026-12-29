@@ -2,10 +2,16 @@ import './styles.css';
 
 import {
   AssessmentRunner,
+  CEILING_PROBE_META,
+  loadLatestCeilingReport,
+  ResourceCeilingProber,
   runPreflight,
+  saveLatestCeilingReport,
   type AssessmentConfig,
   type AssessmentReportV1,
   type BenchmarkState,
+  type CeilingProbeConfig,
+  type ResourceCeilingReport,
 } from '../benchmarks/index.js';
 import {
   BindGroupCache,
@@ -29,6 +35,7 @@ import {
   type PageId,
 } from './app-state.js';
 import { CapacityPage } from './pages/capacity-page.js';
+import { CeilingPage } from './pages/ceiling-page.js';
 import { DiagnosisPage } from './pages/diagnosis-page.js';
 import { OverviewPage } from './pages/overview-page.js';
 import { ReportPage } from './pages/report-page.js';
@@ -42,6 +49,9 @@ export interface CityCraftBenchApi {
   resumeAssessment(): void;
   stopAssessment(): void;
   resetAssessment(): void;
+  startCeilingProbe(overrides?: Partial<CeilingProbeConfig>): Promise<ResourceCeilingReport>;
+  stopCeilingProbe(): void;
+  getCeilingReport(): ResourceCeilingReport | null;
   getState(): AppState;
   getAssessmentReport(): AssessmentReportV1 | null;
   getDeviceReport(): DeviceReport | null;
@@ -57,6 +67,7 @@ declare global {
 const PAGE_TITLES: Record<PageId, string> = {
   overview: '评估总览',
   runner: '自动化测试',
+  ceiling: '资源上限',
   capacity: '城市容量',
   diagnosis: '瓶颈诊断',
   report: '测试报告',
@@ -108,6 +119,7 @@ async function bootstrap(): Promise<void> {
   const pageContainers: Record<PageId, HTMLElement> = {
     overview: requireElement<HTMLElement>('page-overview'),
     runner: requireElement<HTMLElement>('page-runner'),
+    ceiling: requireElement<HTMLElement>('page-ceiling'),
     capacity: requireElement<HTMLElement>('page-capacity'),
     diagnosis: requireElement<HTMLElement>('page-diagnosis'),
     report: requireElement<HTMLElement>('page-report'),
@@ -116,6 +128,7 @@ async function bootstrap(): Promise<void> {
 
   let gpuContext: GpuContext | null = null;
   let assessmentRunner: AssessmentRunner | null = null;
+  let ceilingProber: ResourceCeilingProber | null = null;
   const resources = new GpuResourceRegistry();
   const errors = new GpuErrorMonitor();
 
@@ -137,6 +150,13 @@ async function bootstrap(): Promise<void> {
       const slot = runnerPage.getCanvasSlot();
       if (slot && canvas.parentElement !== slot) {
         slot.appendChild(canvas);
+      }
+    } else if (page === 'ceiling') {
+      const slot = ceilingPage.getCanvasSlot();
+      if (slot && canvas.parentElement !== slot) {
+        slot.appendChild(canvas);
+      } else if (!slot && canvas.parentElement !== canvasParkingEl) {
+        canvasParkingEl.appendChild(canvas);
       }
     } else if (canvas.parentElement !== canvasParkingEl) {
       canvasParkingEl.appendChild(canvas);
@@ -261,6 +281,92 @@ async function bootstrap(): Promise<void> {
     showToast('已重置当前评估状态', 'info');
   };
 
+  const startCeilingProbe = async (
+    overrides?: Partial<CeilingProbeConfig>,
+  ): Promise<ResourceCeilingReport> => {
+    if (!ceilingProber || !gpuContext) {
+      const msg = 'WebGPU 不可用，无法执行资源上限探测。';
+      showToast(msg, 'error');
+      throw new Error(msg);
+    }
+    if (ceilingProber.isRunning()) {
+      throw new Error('ResourceCeilingProber is already running.');
+    }
+    if (overrides) {
+      store.setCeilingConfig(overrides);
+    }
+    const cfg = store.getState().ceilingConfig;
+    gpuContext.resize(cfg.resolution[0], cfg.resolution[1]);
+    store.resetCeilingRunState();
+    goToPage('ceiling');
+    store.addCeilingLog(
+      'info',
+      `启动资源上限探测 (${cfg.probes.length} 项 · 目标 ${cfg.targetFps} FPS · ${cfg.criterion})`,
+    );
+
+    let lastMetricsUiMs = 0;
+    try {
+      const report = await ceilingProber.start(cfg, {
+        onProbeStart: (probeId, index, total) => {
+          store.setCeilingRunning(
+            true,
+            probeId,
+            Math.round((index / Math.max(1, total)) * 100),
+          );
+          store.addCeilingLog(
+            'info',
+            `开始探测 [${index + 1}/${total}] ${CEILING_PROBE_META[probeId].title}`,
+          );
+        },
+        onStepComplete: (probeId, step) => {
+          store.recordCeilingStep(probeId, step);
+          const tag = step.passed ? 'PASS' : 'FAIL';
+          store.addCeilingLog(
+            step.passed ? 'info' : 'warn',
+            `${probeId} [${step.phase}] ${step.displayValue}: ${tag}${step.stopReason ? ` (${step.stopReason})` : ''}`,
+          );
+        },
+        onProbeComplete: (res, index, total) => {
+          store.setCeilingRunning(
+            true,
+            res.id,
+            Math.round(((index + 1) / Math.max(1, total)) * 100),
+          );
+          store.addCeilingLog('info', `完成 ${res.title}: ${res.summary}`);
+        },
+        onMetrics: (snap) => {
+          const now = performance.now();
+          if (now - lastMetricsUiMs >= 250) {
+            lastMetricsUiMs = now;
+            store.recordMetrics(snap);
+          }
+        },
+        onLog: (msg, level = 'INFO') => {
+          store.addCeilingLog(
+            level === 'ERROR' ? 'error' : level === 'WARN' ? 'warn' : 'info',
+            msg,
+          );
+        },
+      });
+
+      store.setErrorCounts(errors.getCounts(), [...errors.getRecentErrors()]);
+      store.setCeilingReport(report);
+      saveLatestCeilingReport(report);
+      showToast(
+        report.status === 'completed' ? '资源上限探测完成' : '资源上限探测已中止',
+        report.status === 'completed' ? 'success' : 'warn',
+      );
+      return report;
+    } finally {
+      store.setCeilingRunning(false, null, 100);
+    }
+  };
+
+  const stopCeilingProbe = (): void => {
+    ceilingProber?.stop();
+    store.addCeilingLog('warn', '正在中止资源上限探测并释放临时资源...');
+  };
+
   // Instantiate 6 pages
   const overviewPage = new OverviewPage(pageContainers.overview, {
     onStartAssessment: () => {
@@ -282,6 +388,16 @@ async function bootstrap(): Promise<void> {
     onResumeAssessment: () => resumeAssessment(),
     onStopAssessment: () => stopAssessment(),
     onResetAssessment: () => resetAssessment(),
+  });
+
+  const ceilingPage = new CeilingPage(pageContainers.ceiling, {
+    onStartProbe: () => {
+      void startCeilingProbe().catch(() => {});
+    },
+    onStopProbe: () => stopCeilingProbe(),
+    onUpdateConfig: (patch) => store.setCeilingConfig(patch),
+    onSelectChartProbe: (probeId) => store.setSelectedCeilingChartProbe(probeId),
+    onNotify: (msg, type) => showToast(msg, type),
   });
 
   const capacityPage = new CapacityPage(pageContainers.capacity, {
@@ -414,6 +530,9 @@ async function bootstrap(): Promise<void> {
       case 'runner':
         runnerPage.render(state);
         break;
+      case 'ceiling':
+        ceilingPage.render(state);
+        break;
       case 'capacity':
         capacityPage.render(state);
         break;
@@ -473,6 +592,9 @@ async function bootstrap(): Promise<void> {
     resumeAssessment,
     stopAssessment,
     resetAssessment,
+    startCeilingProbe,
+    stopCeilingProbe,
+    getCeilingReport: () => store.getState().ceilingReport,
     getState: () => store.getState(),
     getAssessmentReport: () => store.getState().assessmentReport,
     getDeviceReport: () => store.getState().deviceReport,
@@ -502,6 +624,11 @@ async function bootstrap(): Promise<void> {
       });
   }
 
+  const cachedCeiling = loadLatestCeilingReport();
+  if (cachedCeiling) {
+    store.setCeilingReport(cachedCeiling);
+  }
+
   // Strict WebGPU Initialization (ZERO fallback)
   try {
     gpuContext = await GpuContext.create({
@@ -517,14 +644,16 @@ async function bootstrap(): Promise<void> {
     const pipelines = new PipelineCache(errors);
     const bindGroups = new BindGroupCache();
 
-    assessmentRunner = new AssessmentRunner({
+    const runnerDeps = {
       gpu: gpuContext,
       resources,
       bufferPool,
       pipelines,
       bindGroups,
       errors,
-    });
+    };
+    assessmentRunner = new AssessmentRunner(runnerDeps);
+    ceilingProber = new ResourceCeilingProber(runnerDeps);
 
     const cfg = store.getState().config;
     gpuContext.resize(cfg.resolution[0], cfg.resolution[1]);
