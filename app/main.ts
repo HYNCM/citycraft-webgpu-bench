@@ -516,7 +516,6 @@ async function bootstrap(): Promise<void> {
   };
 
   const renderActivePage = (state: AppState): void => {
-    syncCanvasMount(state.activePage);
     switch (state.activePage) {
       case 'overview':
         overviewPage.render(state);
@@ -540,6 +539,7 @@ async function bootstrap(): Promise<void> {
         settingsPage.render(state);
         break;
     }
+    syncCanvasMount(state.activePage);
   };
 
   let lastRenderedPage: PageId | null = null;

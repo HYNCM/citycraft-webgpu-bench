@@ -175,8 +175,12 @@ function buildScalingCurveSvg(
 export class CeilingPage {
   private readonly container: HTMLElement;
   private readonly callbacks: CeilingPageCallbacks;
-  private canvasSlot: HTMLElement | null = null;
-  private lastStructuralKey = '';
+  private mounted = false;
+  private latestState: AppState | null = null;
+  private lastLimitsKey = '';
+  private lastLogKey = '';
+  private lastCardsKey = '';
+  private lastDetailKey = '';
 
   constructor(container: HTMLElement, callbacks: CeilingPageCallbacks) {
     this.container = container;
@@ -184,83 +188,19 @@ export class CeilingPage {
   }
 
   getCanvasSlot(): HTMLElement | null {
-    return this.canvasSlot;
+    this.ensureMounted();
+    const liveRow = this.container.querySelector<HTMLElement>('#ceiling-live-row');
+    if (!liveRow || liveRow.classList.contains('hidden')) {
+      return null;
+    }
+    return this.container.querySelector('#ceiling-canvas-slot');
   }
 
-  private buildStructuralKey(state: AppState): string {
-    const stepCounts = Object.entries(state.ceilingLiveSteps)
-      .map(([k, v]) => `${k}:${v?.length ?? 0}`)
-      .join(',');
-    return [
-      state.webgpuAvailable ? '1' : '0',
-      state.running ? '1' : '0',
-      state.ceilingRunning ? '1' : '0',
-      state.ceilingCurrentProbeId ?? '',
-      state.ceilingProgressPct,
-      state.ceilingLogs.length,
-      stepCounts,
-      state.ceilingReport?.reportId ?? '',
-      state.selectedCeilingChartProbe,
-      state.ceilingConfig.targetFps,
-      state.ceilingConfig.qualityTier,
-      state.ceilingConfig.criterion,
-      state.ceilingConfig.maxGpuMemoryCapMb,
-      state.ceilingConfig.archetype,
-      state.ceilingConfig.probes.join(','),
-    ].join('|');
-  }
-
-  private updateLiveKpis(state: AppState): void {
-    const snap = state.latestSnapshot;
-    const setText = (id: string, val: string) => {
-      const el = this.container.querySelector(id);
-      if (el) el.textContent = val;
-    };
-    setText(
-      '#ceil-kpi-fps',
-      snap && snap.frameTimeMs > 0 ? (1000 / snap.frameTimeMs).toFixed(1) : '--',
-    );
-    setText('#ceil-kpi-frame', snap ? formatMs(snap.frameTimeMs, 1) : '--');
-    setText(
-      '#ceil-kpi-gpu',
-      snap && snap.gpuFrameMs !== null ? formatMs(snap.gpuFrameMs, 2) : '--',
-    );
-    setText(
-      '#ceil-kpi-mem',
-      snap ? formatBytes(snap.memory.estimatedGpuBytes) : '--',
-    );
-  }
-
-  render(state: AppState): void {
-    const structuralKey = this.buildStructuralKey(state);
-    if (structuralKey === this.lastStructuralKey && this.container.firstElementChild) {
-      this.updateLiveKpis(state);
+  private ensureMounted(): void {
+    if (this.mounted) {
       return;
     }
-    this.lastStructuralKey = structuralKey;
-
-    const dev = state.deviceReport;
-    const limits = dev ? extractHardwareLimitsSummary(dev) : null;
-    const cfg = state.ceilingConfig;
-    const report = state.ceilingReport;
-    const running = state.ceilingRunning;
-
-    const resultMap = new Map<CeilingProbeId, CeilingProbeResult>();
-    if (report) {
-      for (const r of report.results) {
-        resultMap.set(r.id, r);
-      }
-    }
-
-    const selectedId = state.selectedCeilingChartProbe;
-    const selectedResult = resultMap.get(selectedId) ?? null;
-    const activeSteps =
-      (running ? state.ceilingLiveSteps[selectedId] : undefined) ??
-      selectedResult?.steps ??
-      state.ceilingLiveSteps[selectedId] ??
-      [];
-
-    const snap = state.latestSnapshot;
+    this.mounted = true;
 
     this.container.innerHTML = `
       <div class="page-head">
@@ -272,27 +212,29 @@ export class CeilingPage {
           <button
             type="button"
             class="btn btn-primary"
+            id="btn-start-ceiling"
             data-testid="btn-start-ceiling"
             data-action="start-ceiling"
-            ${!state.webgpuAvailable || running || state.running ? 'disabled' : ''}
           >
-            ${running ? '探测进行中...' : '▶ 开始上限探测'}
+            ▶ 开始上限探测
           </button>
           <button
             type="button"
             class="btn btn-danger"
+            id="btn-stop-ceiling"
             data-testid="btn-stop-ceiling"
             data-action="stop-ceiling"
-            ${running ? '' : 'disabled'}
+            disabled
           >
             ■ 停止
           </button>
           <button
             type="button"
             class="btn btn-ghost"
+            id="btn-export-ceiling-json"
             data-testid="btn-export-ceiling-json"
             data-action="export-ceiling-json"
-            ${report ? '' : 'disabled'}
+            disabled
           >
             ↓ 导出 JSON
           </button>
@@ -306,33 +248,7 @@ export class CeilingPage {
             <span class="card-subtitle">驱动暴露的硬性资源上限（非性能帧率上限）</span>
           </div>
         </div>
-        <div class="grid-5">
-          <div class="kpi-card">
-            <span class="kpi-label">单 Buffer 上限</span>
-            <span class="kpi-value tabular-nums">${limits ? formatBytes(limits.maxBufferSizeBytes) : '--'}</span>
-            <span class="kpi-sub">maxBufferSize</span>
-          </div>
-          <div class="kpi-card">
-            <span class="kpi-label">Storage 绑定上限</span>
-            <span class="kpi-value tabular-nums">${limits ? formatBytes(limits.maxStorageBufferBindingSizeBytes) : '--'}</span>
-            <span class="kpi-sub tabular-nums">理论 32B 实例 ≤ ${limits ? limits.theoreticalMaxInstances32B.toLocaleString('en-US') : '--'}</span>
-          </div>
-          <div class="kpi-card">
-            <span class="kpi-label">最大 2D 纹理</span>
-            <span class="kpi-value tabular-nums">${limits ? `${limits.maxTextureDimension2D} px` : '--'}</span>
-            <span class="kpi-sub tabular-nums">Layers ≤ ${limits ? limits.maxTextureArrayLayers : '--'}</span>
-          </div>
-          <div class="kpi-card">
-            <span class="kpi-label">Compute Workgroup</span>
-            <span class="kpi-value tabular-nums">${limits ? `${limits.maxComputeWorkgroupSizeX} / ${limits.maxComputeInvocationsPerWorkgroup}` : '--'}</span>
-            <span class="kpi-sub">SizeX / Invocations</span>
-          </div>
-          <div class="kpi-card">
-            <span class="kpi-label">Timestamp Query</span>
-            <span class="kpi-value">${limits ? (limits.timestampQuerySupported ? 'Supported' : 'Unavailable') : '--'}</span>
-            <span class="kpi-sub">决定是否可突破 VSync 测 GPU 极限</span>
-          </div>
-        </div>
+        <div id="ceiling-limits-grid" class="grid-5"></div>
       </div>
 
       <div class="card">
@@ -345,32 +261,32 @@ export class CeilingPage {
         <div class="grid-4" style="margin-bottom: 12px;">
           <div class="form-group">
             <label class="form-label" for="ceil-fps">目标帧率门槛</label>
-            <select id="ceil-fps" class="form-select" ${running ? 'disabled' : ''}>
-              <option value="30" ${cfg.targetFps === 30 ? 'selected' : ''}>30 FPS (≤ 33.3 ms)</option>
-              <option value="60" ${cfg.targetFps === 60 ? 'selected' : ''}>60 FPS (≤ 16.7 ms)</option>
+            <select id="ceil-fps" class="form-select">
+              <option value="30">30 FPS (≤ 33.3 ms)</option>
+              <option value="60">60 FPS (≤ 16.7 ms)</option>
             </select>
           </div>
           <div class="form-group">
             <label class="form-label" for="ceil-criterion">拐点判定准则</label>
-            <select id="ceil-criterion" class="form-select" ${running ? 'disabled' : ''}>
-              <option value="auto-gpu-or-frame" ${cfg.criterion === 'auto-gpu-or-frame' ? 'selected' : ''}>优先硬件 GPU P95（突破 VSync）</option>
-              <option value="frame-p95-only" ${cfg.criterion === 'frame-p95-only' ? 'selected' : ''}>仅帧时间 Frame P95</option>
+            <select id="ceil-criterion" class="form-select">
+              <option value="auto-gpu-or-frame">优先硬件 GPU P95（突破 VSync）</option>
+              <option value="frame-p95-only">仅帧时间 Frame P95</option>
             </select>
           </div>
           <div class="form-group">
             <label class="form-label" for="ceil-mem-cap">安全缓冲池上限</label>
-            <select id="ceil-mem-cap" class="form-select" ${running ? 'disabled' : ''}>
-              <option value="512" ${cfg.maxGpuMemoryCapMb === 512 ? 'selected' : ''}>512 MB</option>
-              <option value="1024" ${cfg.maxGpuMemoryCapMb === 1024 ? 'selected' : ''}>1024 MB (1 GB)</option>
-              <option value="2048" ${cfg.maxGpuMemoryCapMb === 2048 ? 'selected' : ''}>2048 MB (2 GB)</option>
+            <select id="ceil-mem-cap" class="form-select">
+              <option value="512">512 MB</option>
+              <option value="1024">1024 MB (1 GB)</option>
+              <option value="2048">2048 MB (2 GB)</option>
             </select>
           </div>
           <div class="form-group">
             <label class="form-label" for="ceil-archetype">综合城市模板</label>
-            <select id="ceil-archetype" class="form-select" ${running ? 'disabled' : ''}>
-              <option value="compact" ${cfg.archetype === 'compact' ? 'selected' : ''}>Compact-Dense</option>
-              <option value="balanced" ${cfg.archetype === 'balanced' ? 'selected' : ''}>Balanced-City</option>
-              <option value="sprawl" ${cfg.archetype === 'sprawl' ? 'selected' : ''}>Sprawling-LowDensity</option>
+            <select id="ceil-archetype" class="form-select">
+              <option value="compact">Compact-Dense</option>
+              <option value="balanced">Balanced-City</option>
+              <option value="sprawl">Sprawling-LowDensity</option>
             </select>
           </div>
         </div>
@@ -378,78 +294,62 @@ export class CeilingPage {
           <div>
             <div style="font-weight:600; font-size:13px; display:flex; align-items:center; gap:8px;">
               <span>真实游戏画质档（高面数建筑 LOD0 + 2048² 实时阴影 Pass + 4K 贴图集）</span>
-              <span class="badge ${cfg.qualityTier === 'realistic-game' ? 'badge-cyan' : ''}">${cfg.qualityTier === 'realistic-game' ? 'REALISTIC GAME' : 'STANDARD'}</span>
+              <span id="ceil-quality-badge" class="badge">STANDARD</span>
             </div>
             <div style="font-size:11.5px; color:var(--text-muted);">同步作用于最大建筑、最大植被与综合城市场景极限倍率探测，逼近真实游戏引擎顶点、阴影与 4K 贴图负载。</div>
           </div>
-          <input id="ceil-realistic-game" data-testid="toggle-ceiling-quality-tier" type="checkbox" ${cfg.qualityTier === 'realistic-game' ? 'checked' : ''} ${running ? 'disabled' : ''} />
+          <input id="ceil-realistic-game" data-testid="toggle-ceiling-quality-tier" type="checkbox" />
         </div>
         <div class="probe-checkbox-grid">
-          ${ALL_CEILING_PROBES.map((pid) => {
-            const checked = cfg.probes.includes(pid);
-            return `
-              <label class="probe-check-item">
-                <input type="checkbox" data-probe-toggle="${pid}" ${checked ? 'checked' : ''} ${running ? 'disabled' : ''} />
-                <span>${escapeHtml(CEILING_PROBE_META[pid].title)}</span>
-              </label>`;
-          }).join('')}
+          ${ALL_CEILING_PROBES.map((pid) => `
+            <label class="probe-check-item">
+              <input type="checkbox" data-probe-toggle="${pid}" />
+              <span>${escapeHtml(CEILING_PROBE_META[pid].title)}</span>
+            </label>`).join('')}
         </div>
       </div>
 
-      ${
-        running || state.ceilingLogs.length > 0
-          ? `
-        <div class="grid-2">
-          <div class="card">
-            <div class="card-head">
-              <div>
-                <h3 class="card-title">探测进度与实时渲染</h3>
-                <span class="card-subtitle">${state.ceilingCurrentProbeId ? escapeHtml(CEILING_PROBE_META[state.ceilingCurrentProbeId].title) : (running ? '准备中...' : '探测已结束')} · ${state.ceilingProgressPct}%</span>
-              </div>
-              <span class="badge ${running ? 'badge-cyan' : 'badge-green'}">${running ? 'PROBING' : 'DONE'}</span>
+      <div id="ceiling-live-row" class="grid-2 hidden">
+        <div class="card" style="min-width:0; overflow:hidden;">
+          <div class="card-head">
+            <div>
+              <h3 class="card-title">探测进度与实时渲染</h3>
+              <span id="ceiling-progress-sub" class="card-subtitle">准备中... · 0%</span>
             </div>
-            <div class="progress-track" style="margin-bottom:12px;">
-              <div class="progress-fill" style="width:${state.ceilingProgressPct}%;"></div>
+            <span id="ceiling-progress-badge" class="badge badge-cyan">PROBING</span>
+          </div>
+          <div class="progress-track" style="margin-bottom:12px;">
+            <div id="ceiling-progress-fill" class="progress-fill" style="width:0%;"></div>
+          </div>
+          <div id="ceiling-canvas-slot" class="canvas-slot"></div>
+          <div class="grid-4" style="margin-top:10px;">
+            <div class="kpi-card">
+              <span class="kpi-label">实时 FPS</span>
+              <span id="ceil-kpi-fps" class="kpi-value tabular-nums">--</span>
             </div>
-            <div id="ceiling-canvas-slot" class="viewport-slot" style="min-height:220px;"></div>
-            <div class="grid-4" style="margin-top:10px;">
-              <div class="kpi-card">
-                <span class="kpi-label">实时 FPS</span>
-                <span id="ceil-kpi-fps" class="kpi-value tabular-nums">${snap && snap.frameTimeMs > 0 ? (1000 / snap.frameTimeMs).toFixed(1) : '--'}</span>
-              </div>
-              <div class="kpi-card">
-                <span class="kpi-label">Frame</span>
-                <span id="ceil-kpi-frame" class="kpi-value tabular-nums">${snap ? formatMs(snap.frameTimeMs, 1) : '--'}</span>
-              </div>
-              <div class="kpi-card">
-                <span class="kpi-label">GPU Frame</span>
-                <span id="ceil-kpi-gpu" class="kpi-value tabular-nums">${snap && snap.gpuFrameMs !== null ? formatMs(snap.gpuFrameMs, 2) : '--'}</span>
-              </div>
-              <div class="kpi-card">
-                <span class="kpi-label">Est. GPU</span>
-                <span id="ceil-kpi-mem" class="kpi-value tabular-nums">${snap ? formatBytes(snap.memory.estimatedGpuBytes) : '--'}</span>
-              </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Frame</span>
+              <span id="ceil-kpi-frame" class="kpi-value tabular-nums">--</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">GPU Frame</span>
+              <span id="ceil-kpi-gpu" class="kpi-value tabular-nums">--</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Est. GPU</span>
+              <span id="ceil-kpi-mem" class="kpi-value tabular-nums">--</span>
             </div>
           </div>
+        </div>
 
-          <div class="card" style="min-width:0; overflow:hidden;">
-            <div class="card-head">
-              <h3 class="card-title">探测日志</h3>
-              <span class="card-subtitle">${state.ceilingLogs.length} 条</span>
-            </div>
-            <div id="ceiling-log-box" class="log-box" style="height:310px; max-height:310px;">
-              ${state.ceilingLogs
-                .slice(-120)
-                .map(
-                  (l) =>
-                    `<div class="log-line log-level-${l.level}"><span class="log-time">[${l.time}]</span> <span>${escapeHtml(l.message)}</span></div>`,
-                )
-                .join('')}
-            </div>
+        <div class="card" style="min-width:0; overflow:hidden;">
+          <div class="card-head">
+            <h3 class="card-title">探测日志</h3>
+            <span id="ceiling-log-count" class="card-subtitle">0 条</span>
           </div>
-        </div>`
-          : ''
-      }
+          <div id="ceiling-log-box" class="log-box" style="height:310px; max-height:310px;"></div>
+        </div>
+      </div>
 
       <div class="card">
         <div class="card-head">
@@ -457,61 +357,19 @@ export class CeilingPage {
             <h3 class="card-title">实测资源上限汇总</h3>
             <span class="card-subtitle">点击任意卡片可在下方查看对应的负载缩放曲线与步进明细</span>
           </div>
-          ${(report?.config.qualityTier ?? cfg.qualityTier) === 'realistic-game' ? '<span class="badge badge-cyan">真实游戏画质档</span>' : '<span class="badge">标准基准档</span>'}
+          <span id="ceiling-summary-tier-badge" class="badge">标准基准档</span>
         </div>
-        <div class="grid-3">
-          ${ALL_CEILING_PROBES.map((pid) => {
-            const meta = CEILING_PROBE_META[pid];
-            const res = resultMap.get(pid);
-            const liveSteps = state.ceilingLiveSteps[pid];
-            const st = formatCeilingStatusBadge(res?.status ?? 'pending');
-            const isSelected = selectedId === pid;
-            return `
-              <button
-                type="button"
-                class="ceiling-card ${isSelected ? 'selected' : ''}"
-                data-select-chart="${pid}"
-                data-testid="ceiling-card-${pid}"
-              >
-                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
-                  <strong style="font-size:13px;">${escapeHtml(meta.title)}</strong>
-                  <span class="${st.badgeClass}">${st.text}</span>
-                </div>
-                <div class="ceiling-card-value tabular-nums">
-                  ${res ? `${formatRawNumber(pid, res.measuredMax)} <small>${escapeHtml(meta.unit)}</small>` : liveSteps?.length ? `探测中 (${liveSteps.length} 步)` : '--'}
-                </div>
-                <div class="ceiling-card-sub tabular-nums">
-                  ${
-                    res && res.recommendedSafe !== null
-                      ? `80% 安全预算: ${formatRawNumber(pid, res.recommendedSafe)} ${escapeHtml(meta.unit)}`
-                      : escapeHtml(meta.description)
-                  }
-                </div>
-                ${
-                  res && res.peakGpuP95Ms !== null
-                    ? `<div class="ceiling-card-meta tabular-nums">峰值 GPU P95: ${res.peakGpuP95Ms.toFixed(2)} ms · Frame P95: ${res.peakFrameP95Ms?.toFixed(2) ?? '--'} ms</div>`
-                    : ''
-                }
-              </button>`;
-          }).join('')}
-        </div>
+        <div id="ceiling-cards-grid" class="grid-3"></div>
       </div>
 
       <div class="card">
         <div class="card-head">
           <div>
-            <h3 class="card-title">负载缩放曲线与步进明细 · ${escapeHtml(CEILING_PROBE_META[selectedId].title)}</h3>
-            <span class="card-subtitle">${selectedResult ? escapeHtml(selectedResult.summary) : '显示当前选中维度的指数倍增与二分细化实测步骤'}</span>
+            <h3 id="ceiling-detail-title" class="card-title">负载缩放曲线与步进明细</h3>
+            <span id="ceiling-detail-sub" class="card-subtitle">显示当前选中维度的指数倍增与二分细化实测步骤</span>
           </div>
         </div>
-        <div class="ceiling-chart-wrap" style="margin-bottom:14px;">
-          ${buildScalingCurveSvg(
-            selectedId,
-            activeSteps,
-            cfg.targetFps,
-            selectedResult?.measuredMax ?? null,
-          )}
-        </div>
+        <div id="ceiling-chart-wrap" class="ceiling-chart-wrap" style="margin-bottom:14px;"></div>
         <div class="table-wrap">
           <table class="lab-table">
             <thead>
@@ -528,60 +386,20 @@ export class CeilingPage {
                 <th>停止原因</th>
               </tr>
             </thead>
-            <tbody class="tabular-nums">
-              ${
-                activeSteps.length === 0
-                  ? '<tr><td colspan="10" style="text-align:center; color:var(--text-muted);">暂无步进数据</td></tr>'
-                  : activeSteps
-                      .map(
-                        (s) => `
-                  <tr>
-                    <td>${s.stepIndex}</td>
-                    <td><span class="badge">${s.phase === 'exponential' ? '指数递增' : s.phase === 'verify' ? '复验轮' : '二分细化'}</span></td>
-                    <td class="num">${escapeHtml(s.displayValue)}</td>
-                    <td class="num">${s.fpsAvg !== null && s.fpsAvg > 0 ? s.fpsAvg.toFixed(1) : 'N/A'}</td>
-                    <td class="num">${s.frameTimeP95Ms !== null && s.frameTimeP95Ms > 0 ? formatMs(s.frameTimeP95Ms) : 'N/A'}</td>
-                    <td class="num">${s.cpuMainP95Ms !== null && s.cpuMainP95Ms > 0 ? formatMs(s.cpuMainP95Ms) : 'N/A'}</td>
-                    <td class="num">${s.gpuFrameP95Ms !== null ? formatMs(s.gpuFrameP95Ms) : 'N/A'}</td>
-                    <td class="num">${formatBytes(s.estimatedGpuBytes)}</td>
-                    <td><span class="badge ${s.passed ? 'badge-green' : 'badge-red'}">${s.passed ? 'PASS' : 'FAIL'}</span></td>
-                    <td>${s.stopReason ? escapeHtml(s.stopReason) : s.notApplicableReason ? escapeHtml(s.notApplicableReason) : '--'}</td>
-                  </tr>`,
-                      )
-                      .join('')
-              }
-            </tbody>
+            <tbody id="ceiling-step-tbody" class="tabular-nums"></tbody>
           </table>
         </div>
         <div class="notice" style="margin-top:14px;">
           安全说明：<code>max-gpu-buffer-pool</code> 使用标准 <code>device.pushErrorScope('out-of-memory')</code> 在您设定的安全上限内逐块验证可分配 Storage Buffer 余量，并在结束后立即销毁全部测试 Buffer（仅统计应用内 <code>Tracked GPU Resource Bytes</code>，不等同于系统物理显存总量）。
         </div>
-        ${
-          report?.environment && report.environment.validation.status !== 'valid'
-            ? `<div class="notice" style="margin-top:10px; border-color:rgba(243,201,105,0.4);">
-                环境校验 (<code>${escapeHtml(report.environment.validation.status.toUpperCase())}</code>)：${report.environment.validation.issues.map((i) => escapeHtml(i.message)).join('；')}
-              </div>`
-            : ''
-        }
-        ${
-          report?.anomalies && report.anomalies.length > 0
-            ? `<div class="notice" style="margin-top:10px; border-color:rgba(255,114,124,0.4);">
-                异常检测 (${report.anomalies.length} 项)：${report.anomalies.map((a) => escapeHtml(a.message)).join('；')}
-              </div>`
-            : ''
-        }
+        <div id="ceiling-extra-notices"></div>
       </div>
     `;
 
-    this.canvasSlot = this.container.querySelector('#ceiling-canvas-slot');
-    const logEl = this.container.querySelector<HTMLElement>('#ceiling-log-box');
-    if (logEl) {
-      logEl.scrollTop = logEl.scrollHeight;
-    }
-    this.bindEvents(state);
+    this.bindStaticEvents();
   }
 
-  private bindEvents(state: AppState): void {
+  private bindStaticEvents(): void {
     this.container
       .querySelector('[data-action="start-ceiling"]')
       ?.addEventListener('click', () => this.callbacks.onStartProbe());
@@ -591,10 +409,11 @@ export class CeilingPage {
     this.container
       .querySelector('[data-action="export-ceiling-json"]')
       ?.addEventListener('click', () => {
-        if (!state.ceilingReport) return;
+        const report = this.latestState?.ceilingReport;
+        if (!report) return;
         triggerBrowserDownload(
-          `citycraft-ceiling-${state.ceilingReport.reportId.slice(0, 8)}.json`,
-          JSON.stringify(state.ceilingReport, null, 2),
+          `citycraft-ceiling-${report.reportId.slice(0, 8)}.json`,
+          JSON.stringify(report, null, 2),
           'application/json',
         );
         this.callbacks.onNotify('已导出资源上限探测报告 JSON', 'success');
@@ -641,12 +460,337 @@ export class CeilingPage {
       });
 
     this.container
-      .querySelectorAll<HTMLElement>('[data-select-chart]')
-      .forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const id = btn.getAttribute('data-select-chart') as CeilingProbeId;
-          if (id) this.callbacks.onSelectChartProbe(id);
-        });
+      .querySelector('#ceiling-cards-grid')
+      ?.addEventListener('click', (e) => {
+        const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-select-chart]');
+        const id = btn?.getAttribute('data-select-chart') as CeilingProbeId | null;
+        if (id) {
+          this.callbacks.onSelectChartProbe(id);
+        }
       });
+  }
+
+  private updateLiveKpis(state: AppState): void {
+    const snap = state.latestSnapshot;
+    const setText = (selector: string, val: string) => {
+      const el = this.container.querySelector(selector);
+      if (el && el.textContent !== val) el.textContent = val;
+    };
+    setText(
+      '#ceil-kpi-fps',
+      snap && snap.frameTimeMs > 0 ? (1000 / snap.frameTimeMs).toFixed(1) : '--',
+    );
+    setText('#ceil-kpi-frame', snap ? formatMs(snap.frameTimeMs, 1) : '--');
+    setText(
+      '#ceil-kpi-gpu',
+      snap && snap.gpuFrameMs !== null ? formatMs(snap.gpuFrameMs, 2) : '--',
+    );
+    setText(
+      '#ceil-kpi-mem',
+      snap ? formatBytes(snap.memory.estimatedGpuBytes) : '--',
+    );
+  }
+
+  render(state: AppState): void {
+    this.latestState = state;
+    this.ensureMounted();
+
+    const dev = state.deviceReport;
+    const cfg = state.ceilingConfig;
+    const report = state.ceilingReport;
+    const running = state.ceilingRunning;
+
+    // 1. Header buttons
+    const startBtn = this.container.querySelector<HTMLButtonElement>('#btn-start-ceiling');
+    if (startBtn) {
+      startBtn.disabled = !state.webgpuAvailable || running || state.running;
+      startBtn.textContent = running ? '探测进行中...' : '▶ 开始上限探测';
+    }
+    const stopBtn = this.container.querySelector<HTMLButtonElement>('#btn-stop-ceiling');
+    if (stopBtn) stopBtn.disabled = !running;
+    const exportBtn = this.container.querySelector<HTMLButtonElement>('#btn-export-ceiling-json');
+    if (exportBtn) exportBtn.disabled = !report;
+
+    // 2. Hardware limits KPIs
+    const limitsKey = dev
+      ? `${dev.adapterInfo.device}|${dev.limits.maxBufferSize}|${dev.limits.maxStorageBufferBindingSize}|${dev.timestampQuery ? '1' : '0'}`
+      : 'none';
+    if (limitsKey !== this.lastLimitsKey) {
+      this.lastLimitsKey = limitsKey;
+      const limits = dev ? extractHardwareLimitsSummary(dev) : null;
+      const limitsGrid = this.container.querySelector('#ceiling-limits-grid');
+      if (limitsGrid) {
+        limitsGrid.innerHTML = `
+          <div class="kpi-card">
+            <span class="kpi-label">单 Buffer 上限</span>
+            <span class="kpi-value tabular-nums">${limits ? formatBytes(limits.maxBufferSizeBytes) : '--'}</span>
+            <span class="kpi-sub">maxBufferSize</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Storage 绑定上限</span>
+            <span class="kpi-value tabular-nums">${limits ? formatBytes(limits.maxStorageBufferBindingSizeBytes) : '--'}</span>
+            <span class="kpi-sub tabular-nums">理论 32B 实例 ≤ ${limits ? limits.theoreticalMaxInstances32B.toLocaleString('en-US') : '--'}</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">最大 2D 纹理</span>
+            <span class="kpi-value tabular-nums">${limits ? `${limits.maxTextureDimension2D} px` : '--'}</span>
+            <span class="kpi-sub tabular-nums">Layers ≤ ${limits ? limits.maxTextureArrayLayers : '--'}</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Compute Workgroup</span>
+            <span class="kpi-value tabular-nums">${limits ? `${limits.maxComputeWorkgroupSizeX} / ${limits.maxComputeInvocationsPerWorkgroup}` : '--'}</span>
+            <span class="kpi-sub">SizeX / Invocations</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Timestamp Query</span>
+            <span class="kpi-value">${limits ? (limits.timestampQuerySupported ? 'Supported' : 'Unavailable') : '--'}</span>
+            <span class="kpi-sub">决定是否可突破 VSync 测 GPU 极限</span>
+          </div>
+        `;
+      }
+    }
+
+    // 3. Config controls (sync values/disabled in place)
+    const fpsSelect = this.container.querySelector<HTMLSelectElement>('#ceil-fps');
+    if (fpsSelect) {
+      fpsSelect.value = String(cfg.targetFps);
+      fpsSelect.disabled = running;
+    }
+    const criterionSelect = this.container.querySelector<HTMLSelectElement>('#ceil-criterion');
+    if (criterionSelect) {
+      criterionSelect.value = cfg.criterion;
+      criterionSelect.disabled = running;
+    }
+    const memCapSelect = this.container.querySelector<HTMLSelectElement>('#ceil-mem-cap');
+    if (memCapSelect) {
+      memCapSelect.value = String(cfg.maxGpuMemoryCapMb);
+      memCapSelect.disabled = running;
+    }
+    const archetypeSelect = this.container.querySelector<HTMLSelectElement>('#ceil-archetype');
+    if (archetypeSelect) {
+      archetypeSelect.value = cfg.archetype;
+      archetypeSelect.disabled = running;
+    }
+    const qualityCheckbox = this.container.querySelector<HTMLInputElement>('#ceil-realistic-game');
+    if (qualityCheckbox) {
+      qualityCheckbox.checked = cfg.qualityTier === 'realistic-game';
+      qualityCheckbox.disabled = running;
+    }
+    const qualityBadge = this.container.querySelector('#ceil-quality-badge');
+    if (qualityBadge) {
+      const isRealistic = cfg.qualityTier === 'realistic-game';
+      qualityBadge.className = `badge ${isRealistic ? 'badge-cyan' : ''}`;
+      qualityBadge.textContent = isRealistic ? 'REALISTIC GAME' : 'STANDARD';
+    }
+    this.container.querySelectorAll<HTMLInputElement>('[data-probe-toggle]').forEach((cb) => {
+      const pid = cb.getAttribute('data-probe-toggle') as CeilingProbeId;
+      cb.checked = cfg.probes.includes(pid);
+      cb.disabled = running;
+    });
+
+    // 4. Live progress + persistent canvas slot + logs
+    const showLive = running || state.ceilingLogs.length > 0;
+    const liveRow = this.container.querySelector<HTMLElement>('#ceiling-live-row');
+    if (liveRow) {
+      liveRow.classList.toggle('hidden', !showLive);
+    }
+
+    if (showLive) {
+      const progressSub = this.container.querySelector('#ceiling-progress-sub');
+      if (progressSub) {
+        const probeTitle = state.ceilingCurrentProbeId
+          ? CEILING_PROBE_META[state.ceilingCurrentProbeId].title
+          : running
+            ? '准备中...'
+            : '探测已结束';
+        progressSub.textContent = `${probeTitle} · ${state.ceilingProgressPct}%`;
+      }
+      const progressBadge = this.container.querySelector('#ceiling-progress-badge');
+      if (progressBadge) {
+        progressBadge.className = `badge ${running ? 'badge-cyan' : 'badge-green'}`;
+        progressBadge.textContent = running ? 'PROBING' : 'DONE';
+      }
+      const progressFill = this.container.querySelector<HTMLElement>('#ceiling-progress-fill');
+      if (progressFill) {
+        progressFill.style.width = `${state.ceilingProgressPct}%`;
+      }
+
+      this.updateLiveKpis(state);
+
+      const lastLog = state.ceilingLogs[state.ceilingLogs.length - 1];
+      const logKey = `${state.ceilingLogs.length}|${lastLog?.time ?? ''}|${lastLog?.message ?? ''}`;
+      if (logKey !== this.lastLogKey) {
+        this.lastLogKey = logKey;
+        const logCount = this.container.querySelector('#ceiling-log-count');
+        if (logCount) logCount.textContent = `${state.ceilingLogs.length} 条`;
+        const logEl = this.container.querySelector<HTMLElement>('#ceiling-log-box');
+        if (logEl) {
+          logEl.innerHTML = state.ceilingLogs
+            .slice(-120)
+            .map(
+              (l) =>
+                `<div class="log-line log-level-${l.level}"><span class="log-time">[${l.time}]</span> <span>${escapeHtml(l.message)}</span></div>`,
+            )
+            .join('');
+          logEl.scrollTop = logEl.scrollHeight;
+        }
+      }
+    }
+
+    const resultMap = new Map<CeilingProbeId, CeilingProbeResult>();
+    if (report) {
+      for (const r of report.results) {
+        resultMap.set(r.id, r);
+      }
+    }
+
+    const selectedId = state.selectedCeilingChartProbe;
+    const selectedResult = resultMap.get(selectedId) ?? null;
+    const activeSteps =
+      (running ? state.ceilingLiveSteps[selectedId] : undefined) ??
+      selectedResult?.steps ??
+      state.ceilingLiveSteps[selectedId] ??
+      [];
+
+    // 5. Summary cards grid
+    const liveCountsKey = ALL_CEILING_PROBES.map(
+      (pid) => `${pid}:${state.ceilingLiveSteps[pid]?.length ?? 0}`,
+    ).join(',');
+    const cardsKey = [
+      report?.reportId ?? '',
+      report?.status ?? '',
+      report?.config.qualityTier ?? '',
+      cfg.qualityTier,
+      selectedId,
+      liveCountsKey,
+    ].join('|');
+
+    if (cardsKey !== this.lastCardsKey) {
+      this.lastCardsKey = cardsKey;
+      const tierBadge = this.container.querySelector('#ceiling-summary-tier-badge');
+      if (tierBadge) {
+        const isRealistic = (report?.config.qualityTier ?? cfg.qualityTier) === 'realistic-game';
+        tierBadge.className = isRealistic ? 'badge badge-cyan' : 'badge';
+        tierBadge.textContent = isRealistic ? '真实游戏画质档' : '标准基准档';
+      }
+
+      const cardsGrid = this.container.querySelector('#ceiling-cards-grid');
+      if (cardsGrid) {
+        cardsGrid.innerHTML = ALL_CEILING_PROBES.map((pid) => {
+          const meta = CEILING_PROBE_META[pid];
+          const res = resultMap.get(pid);
+          const liveSteps = state.ceilingLiveSteps[pid];
+          const st = formatCeilingStatusBadge(res?.status ?? 'pending');
+          const isSelected = selectedId === pid;
+          return `
+            <button
+              type="button"
+              class="ceiling-card ${isSelected ? 'selected' : ''}"
+              data-select-chart="${pid}"
+              data-testid="ceiling-card-${pid}"
+            >
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+                <strong style="font-size:13px;">${escapeHtml(meta.title)}</strong>
+                <span class="${st.badgeClass}">${st.text}</span>
+              </div>
+              <div class="ceiling-card-value tabular-nums">
+                ${res ? `${formatRawNumber(pid, res.measuredMax)} <small>${escapeHtml(meta.unit)}</small>` : liveSteps?.length ? `探测中 (${liveSteps.length} 步)` : '--'}
+              </div>
+              <div class="ceiling-card-sub tabular-nums">
+                ${
+                  res && res.recommendedSafe !== null
+                    ? `80% 安全预算: ${formatRawNumber(pid, res.recommendedSafe)} ${escapeHtml(meta.unit)}`
+                    : escapeHtml(meta.description)
+                }
+              </div>
+              ${
+                res && res.peakGpuP95Ms !== null
+                  ? `<div class="ceiling-card-meta tabular-nums">峰值 GPU P95: ${res.peakGpuP95Ms.toFixed(2)} ms · Frame P95: ${res.peakFrameP95Ms?.toFixed(2) ?? '--'} ms</div>`
+                  : ''
+              }
+            </button>`;
+        }).join('');
+      }
+    }
+
+    // 6. Detail scaling curve & step table
+    const lastStep = activeSteps[activeSteps.length - 1];
+    const detailKey = [
+      selectedId,
+      cfg.targetFps,
+      report?.reportId ?? '',
+      report?.status ?? '',
+      running ? '1' : '0',
+      activeSteps.length,
+      lastStep?.stepIndex ?? -1,
+      lastStep?.value ?? -1,
+      lastStep?.passed ?? '',
+    ].join('|');
+
+    if (detailKey !== this.lastDetailKey) {
+      this.lastDetailKey = detailKey;
+
+      const detailTitle = this.container.querySelector('#ceiling-detail-title');
+      if (detailTitle) {
+        detailTitle.textContent = `负载缩放曲线与步进明细 · ${CEILING_PROBE_META[selectedId].title}`;
+      }
+      const detailSub = this.container.querySelector('#ceiling-detail-sub');
+      if (detailSub) {
+        detailSub.textContent = selectedResult
+          ? selectedResult.summary
+          : '显示当前选中维度的指数倍增与二分细化实测步骤';
+      }
+
+      const chartWrap = this.container.querySelector('#ceiling-chart-wrap');
+      if (chartWrap) {
+        chartWrap.innerHTML = buildScalingCurveSvg(
+          selectedId,
+          activeSteps,
+          cfg.targetFps,
+          selectedResult?.measuredMax ?? null,
+        );
+      }
+
+      const tbody = this.container.querySelector('#ceiling-step-tbody');
+      if (tbody) {
+        tbody.innerHTML =
+          activeSteps.length === 0
+            ? '<tr><td colspan="10" style="text-align:center; color:var(--text-muted);">暂无步进数据</td></tr>'
+            : activeSteps
+                .map(
+                  (s) => `
+                  <tr>
+                    <td>${s.stepIndex}</td>
+                    <td><span class="badge">${s.phase === 'exponential' ? '指数递增' : s.phase === 'verify' ? '复验轮' : '二分细化'}</span></td>
+                    <td class="num">${escapeHtml(s.displayValue)}</td>
+                    <td class="num">${s.fpsAvg !== null && s.fpsAvg > 0 ? s.fpsAvg.toFixed(1) : 'N/A'}</td>
+                    <td class="num">${s.frameTimeP95Ms !== null && s.frameTimeP95Ms > 0 ? formatMs(s.frameTimeP95Ms) : 'N/A'}</td>
+                    <td class="num">${s.cpuMainP95Ms !== null && s.cpuMainP95Ms > 0 ? formatMs(s.cpuMainP95Ms) : 'N/A'}</td>
+                    <td class="num">${s.gpuFrameP95Ms !== null ? formatMs(s.gpuFrameP95Ms) : 'N/A'}</td>
+                    <td class="num">${formatBytes(s.estimatedGpuBytes)}</td>
+                    <td><span class="badge ${s.passed ? 'badge-green' : 'badge-red'}">${s.passed ? 'PASS' : 'FAIL'}</span></td>
+                    <td>${s.stopReason ? escapeHtml(s.stopReason) : s.notApplicableReason ? escapeHtml(s.notApplicableReason) : '--'}</td>
+                  </tr>`,
+                )
+                .join('');
+      }
+
+      const extraNotices = this.container.querySelector('#ceiling-extra-notices');
+      if (extraNotices) {
+        const envNotice =
+          report?.environment && report.environment.validation.status !== 'valid'
+            ? `<div class="notice" style="margin-top:10px; border-color:rgba(243,201,105,0.4);">
+                环境校验 (<code>${escapeHtml(report.environment.validation.status.toUpperCase())}</code>)：${report.environment.validation.issues.map((i) => escapeHtml(i.message)).join('；')}
+              </div>`
+            : '';
+        const anomalyNotice =
+          report?.anomalies && report.anomalies.length > 0
+            ? `<div class="notice" style="margin-top:10px; border-color:rgba(255,114,124,0.4);">
+                异常检测 (${report.anomalies.length} 项)：${report.anomalies.map((a) => escapeHtml(a.message)).join('；')}
+              </div>`
+            : '';
+        extraNotices.innerHTML = `${envNotice}${anomalyNotice}`;
+      }
+    }
   }
 }
