@@ -2,7 +2,6 @@ import './styles.css';
 
 import {
   AssessmentRunner,
-  CEILING_PROBE_META,
   loadLatestCeilingReport,
   ResourceCeilingProber,
   runPreflight,
@@ -313,10 +312,6 @@ async function bootstrap(): Promise<void> {
             probeId,
             Math.round((index / Math.max(1, total)) * 100),
           );
-          store.addCeilingLog(
-            'info',
-            `开始探测 [${index + 1}/${total}] ${CEILING_PROBE_META[probeId].title}`,
-          );
         },
         onStepComplete: (probeId, step) => {
           store.recordCeilingStep(probeId, step);
@@ -332,7 +327,6 @@ async function bootstrap(): Promise<void> {
             res.id,
             Math.round(((index + 1) / Math.max(1, total)) * 100),
           );
-          store.addCeilingLog('info', `完成 ${res.title}: ${res.summary}`);
         },
         onMetrics: (snap) => {
           const now = performance.now();

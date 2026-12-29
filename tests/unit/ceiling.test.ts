@@ -333,6 +333,8 @@ describe('ResourceCeilingProber', () => {
     expect(res.measuredMax).toBe(12.0);
     expect(res.recommendedSafe).toBe(9.6);
     expect(res.firstFailValue).toBeNull();
+    expect(res.summary).toContain('12.00×');
+    expect(res.summary).not.toContain('× ×');
   });
 
   it('stops max-gpu-buffer-pool cleanly on OOM error scope and destroys every allocated buffer', async () => {

@@ -207,6 +207,16 @@ function formatProbeValue(probeId: CeilingProbeId, value: number): string {
   return Math.round(value).toLocaleString('en-US');
 }
 
+function formatValueWithUnit(probeId: CeilingProbeId, value: number): string {
+  if (probeId === 'max-city-scale') {
+    return `${value.toFixed(2)}×`;
+  }
+  if (probeId === 'max-gpu-buffer-pool') {
+    return `${Math.round(value)} MB`;
+  }
+  return `${Math.round(value).toLocaleString('en-US')} ${CEILING_PROBE_META[probeId].unit}`;
+}
+
 function applySafeDiscount(
   probeId: CeilingProbeId,
   measuredMax: number,
@@ -821,14 +831,14 @@ export class ResourceCeilingProber {
 
     const summary =
       status === 'confirmed'
-        ? `实测上限 ${formatProbeValue(probeId, lastPassValue!)} ${meta.unit}（推荐安全预算 ${formatProbeValue(probeId, recommendedSafe!)} ${meta.unit}，首败点 ${formatProbeValue(probeId, firstFailValue!)}）`
+        ? `实测上限 ${formatValueWithUnit(probeId, lastPassValue!)}（推荐安全预算 ${formatValueWithUnit(probeId, recommendedSafe!)}，首败点 ${formatValueWithUnit(probeId, firstFailValue!)}）`
         : status === 'safe-cap-reached'
-          ? `达到安全探测上限 ${formatProbeValue(probeId, lastPassValue!)} ${meta.unit} 仍通过（未触发性能拐点）`
+          ? `达到安全探测上限 ${formatValueWithUnit(probeId, lastPassValue!)} 仍通过（未触发性能拐点）`
           : status === 'error-stopped' && lastPassValue !== null
-            ? `在 ${formatProbeValue(probeId, firstFailValue!)} 触及资源/设备错误，稳定上限 ${formatProbeValue(probeId, lastPassValue)} ${meta.unit}`
+            ? `在 ${formatValueWithUnit(probeId, firstFailValue!)} 触及资源/设备错误，稳定上限 ${formatValueWithUnit(probeId, lastPassValue)}`
             : status === 'aborted'
               ? '探测已被用户中止'
-              : `最低探测档位 (${formatProbeValue(probeId, spec.startValue)}) 即未达目标门槛`;
+              : `最低探测档位 (${formatValueWithUnit(probeId, spec.startValue)}) 即未达目标门槛`;
 
     return {
       id: probeId,

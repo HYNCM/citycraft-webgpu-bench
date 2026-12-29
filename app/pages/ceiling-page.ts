@@ -53,6 +53,12 @@ function formatMeasuredNumber(probeId: CeilingProbeId, val: number | null): stri
   return Math.round(val).toLocaleString('en-US');
 }
 
+function formatRawNumber(probeId: CeilingProbeId, val: number | null): string {
+  if (val === null || !Number.isFinite(val)) return '--';
+  if (probeId === 'max-city-scale') return val.toFixed(2);
+  return Math.round(val).toLocaleString('en-US');
+}
+
 function buildScalingCurveSvg(
   probeId: CeilingProbeId,
   steps: readonly CeilingStepMeasurement[],
@@ -356,17 +362,17 @@ export class CeilingPage {
             </div>
           </div>
 
-          <div class="card">
+          <div class="card" style="min-width:0; overflow:hidden;">
             <div class="card-head">
               <h3 class="card-title">探测日志</h3>
               <span class="card-subtitle">${state.ceilingLogs.length} 条</span>
             </div>
-            <div class="log-box" style="height:310px;">
+            <div id="ceiling-log-box" class="log-box" style="height:310px; max-height:310px;">
               ${state.ceilingLogs
-                .slice(-80)
+                .slice(-120)
                 .map(
                   (l) =>
-                    `<div class="log-line log-${l.level}"><span class="log-time">[${l.time}]</span> ${escapeHtml(l.message)}</div>`,
+                    `<div class="log-line log-level-${l.level}"><span class="log-time">[${l.time}]</span> <span>${escapeHtml(l.message)}</span></div>`,
                 )
                 .join('')}
             </div>
@@ -401,12 +407,12 @@ export class CeilingPage {
                   <span class="${st.badgeClass}">${st.text}</span>
                 </div>
                 <div class="ceiling-card-value tabular-nums">
-                  ${res ? `${formatMeasuredNumber(pid, res.measuredMax)} <small>${escapeHtml(meta.unit)}</small>` : liveSteps?.length ? `探测中 (${liveSteps.length} 步)` : '--'}
+                  ${res ? `${formatRawNumber(pid, res.measuredMax)} <small>${escapeHtml(meta.unit)}</small>` : liveSteps?.length ? `探测中 (${liveSteps.length} 步)` : '--'}
                 </div>
                 <div class="ceiling-card-sub tabular-nums">
                   ${
                     res && res.recommendedSafe !== null
-                      ? `80% 安全预算: ${formatMeasuredNumber(pid, res.recommendedSafe)} ${escapeHtml(meta.unit)}`
+                      ? `80% 安全预算: ${formatRawNumber(pid, res.recommendedSafe)} ${escapeHtml(meta.unit)}`
                       : escapeHtml(meta.description)
                   }
                 </div>
@@ -483,6 +489,10 @@ export class CeilingPage {
     `;
 
     this.canvasSlot = this.container.querySelector('#ceiling-canvas-slot');
+    const logEl = this.container.querySelector<HTMLElement>('#ceiling-log-box');
+    if (logEl) {
+      logEl.scrollTop = logEl.scrollHeight;
+    }
     this.bindEvents(state);
   }
 
