@@ -44,6 +44,7 @@ export interface CeilingProbeConfig {
   warmupSeconds: number;
   sampleSeconds: number;
   binaryRefineSteps: number;
+  stepCooldownMs?: number;
   probes: CeilingProbeId[];
 }
 
@@ -179,6 +180,7 @@ export const DEFAULT_CEILING_CONFIG: CeilingProbeConfig = {
   warmupSeconds: 0.35,
   sampleSeconds: 0.9,
   binaryRefineSteps: 3,
+  stepCooldownMs: 160,
   probes: [...ALL_CEILING_PROBES],
 };
 
@@ -293,6 +295,10 @@ function buildProbeSpec(
   config: CeilingProbeConfig,
 ): ProbeSpec {
   const maxStorage = limits.maxStorageBufferBindingSizeBytes;
+  const isRealistic = config.qualityTier === 'realistic-game';
+  const gpuHeavyWarmup = isRealistic
+    ? Math.max(config.warmupSeconds, 0.55)
+    : config.warmupSeconds;
   const common = {
     seed: config.seed,
     resolution: [config.resolution[0], config.resolution[1]] as [number, number],
@@ -312,12 +318,13 @@ function buildProbeSpec(
       return {
         id: probeId,
         scenarioId: '02-building-density',
-        startValue: 15_000,
+        startValue: isRealistic ? 2_500 : 15_000,
         multiplier: 2,
         safeCap: cap,
-        minRefineStep: 2_500,
+        minRefineStep: isRealistic ? 500 : 2_500,
         buildRunConfig: (val) => ({
           ...common,
+          warmupSeconds: gpuHeavyWarmup,
           scenarioId: '02-building-density',
           counts: { buildings: Math.round(val), chunks: 400 },
           scenarioOptions: {
@@ -337,12 +344,13 @@ function buildProbeSpec(
       return {
         id: probeId,
         scenarioId: '03-vegetation-density',
-        startValue: 30_000,
+        startValue: isRealistic ? 10_000 : 30_000,
         multiplier: 2,
         safeCap: cap,
-        minRefineStep: 5_000,
+        minRefineStep: isRealistic ? 2_000 : 5_000,
         buildRunConfig: (val) => ({
           ...common,
+          warmupSeconds: gpuHeavyWarmup,
           scenarioId: '03-vegetation-density',
           counts: { trees: Math.round(val), chunks: 400 },
           scenarioOptions: {
@@ -405,11 +413,13 @@ function buildProbeSpec(
       return {
         id: probeId,
         scenarioId: '08-integrated-city',
-        startValue: 1.0,
+        startValue: isRealistic ? 0.5 : 1.0,
         multiplier: 2,
         safeCap: 12.0,
         isFloatScale: true,
-        fixedLadder: [1.0, 2.0, 4.0, 6.0, 8.0, 12.0],
+        fixedLadder: isRealistic
+          ? [0.5, 1.0, 2.0, 4.0, 6.0, 8.0, 12.0]
+          : [1.0, 2.0, 4.0, 6.0, 8.0, 12.0],
         minRefineStep: 0.25,
         buildRunConfig: (val, cfg) => {
           const scaled = scaleArchetypeCounts(cfg.archetype, val);
@@ -421,6 +431,7 @@ function buildProbeSpec(
           };
           return {
             ...common,
+            warmupSeconds: gpuHeavyWarmup,
             scenarioId: '08-integrated-city',
             counts: clamped,
           };
@@ -522,11 +533,19 @@ export class ResourceCeilingProber {
       config.probes.length > 0 ? config.probes : [...ALL_CEILING_PROBES];
     const results: CeilingProbeResult[] = [];
 
+    const cooldownMs = Math.max(0, config.stepCooldownMs ?? 160);
+
     try {
       for (let i = 0; i < probes.length; i++) {
         const probeId = probes[i]!;
         if (this.stopRequested || this.deps.errors.isDeviceLost()) {
           break;
+        }
+        if (i > 0) {
+          await this.settleBetweenSteps(cooldownMs);
+          if (this.stopRequested || this.deps.errors.isDeviceLost()) {
+            break;
+          }
         }
         callbacks.onProbeStart?.(probeId, i, probes.length);
         callbacks.onLog?.(
@@ -567,6 +586,26 @@ export class ResourceCeilingProber {
     } finally {
       this.running = false;
       this.abortController = null;
+    }
+  }
+
+  private async settleBetweenSteps(cooldownMs: number): Promise<void> {
+    if (this.stopRequested) return;
+    try {
+      const queue = this.deps.gpu.device?.queue as
+        | { onSubmittedWorkDone?: () => Promise<void> }
+        | undefined;
+      if (queue && typeof queue.onSubmittedWorkDone === 'function') {
+        await queue.onSubmittedWorkDone();
+      }
+    } catch {
+      // Ignore queue drain errors during shutdown
+    }
+    let remaining = Math.max(0, cooldownMs);
+    while (remaining > 0 && !this.stopRequested) {
+      const chunk = Math.min(40, remaining);
+      await new Promise((resolve) => setTimeout(resolve, chunk));
+      remaining -= chunk;
     }
   }
 
@@ -644,12 +683,21 @@ export class ResourceCeilingProber {
     let peakCpuP95Ms: number | null = null;
     let peakEstimatedGpuBytes = 0;
 
+    const cooldownMs = Math.max(0, config.stepCooldownMs ?? 160);
+
     const executeValue = async (
       value: number,
       phase: CeilingStepMeasurement['phase'],
     ): Promise<CeilingStepMeasurement | null> => {
       if (this.stopRequested || this.deps.errors.isDeviceLost()) {
         return null;
+      }
+
+      if (stepIndex > 0) {
+        await this.settleBetweenSteps(cooldownMs);
+        if (this.stopRequested || this.deps.errors.isDeviceLost()) {
+          return null;
+        }
       }
 
       let stepMemLevel: MemoryBudgetLevel = 'ok';

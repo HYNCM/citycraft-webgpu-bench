@@ -79,6 +79,7 @@ function makeMockShaderEnv(maxTextureDimension2D = 8192) {
     queue: {
       writeBuffer: vi.fn(),
       writeTexture: vi.fn(),
+      onSubmittedWorkDone: vi.fn(async () => {}),
     },
     pushErrorScope: vi.fn(),
     popErrorScope: vi.fn(async () => null),
@@ -327,10 +328,106 @@ describe('Real Game Quality Tier', () => {
       qualityTier: 'realistic-game',
       probes: ['max-buildings'],
       binaryRefineSteps: 0,
+      stepCooldownMs: 0,
     });
 
     expect(ceilingReport.config.qualityTier).toBe('realistic-game');
     expect(seenConfigs.length).toBeGreaterThan(0);
     expect(seenConfigs.every((c) => c.qualityTier === 'realistic-game')).toBe(true);
+  });
+
+  it('uses adaptive lower start values, longer warmup, and inter-step queue drain in realistic-game ceiling probes', async () => {
+    const env = makeMockShaderEnv(8192);
+    const seenConfigs: ScenarioRunConfig[] = [];
+    const mockGpu: IGpuContext = {
+      adapter: {} as GPUAdapter,
+      device: env.device,
+      canvas: {} as HTMLCanvasElement,
+      context: {} as GPUCanvasContext,
+      presentationFormat: 'bgra8unorm',
+      timestampQuerySupported: true,
+      features: new Set(['timestamp-query']),
+      limits: env.device.limits,
+      deviceReport: {
+        platform: 'macos',
+        osVersion: '15.0',
+        browser: 'Chrome',
+        browserVersion: '159.0',
+        adapterInfo: { description: 'Apple M4' },
+        features: ['timestamp-query'],
+        limits: {
+          maxBufferSize: 268435456,
+          maxStorageBufferBindingSize: 134217728,
+          maxTextureDimension2D: 8192,
+        },
+        deviceCreationMs: 1,
+        timestampQuery: true,
+        webgpuAvailable: true,
+      },
+      resize: vi.fn(),
+      getCurrentTexture: vi.fn(),
+      dispose: vi.fn(),
+    };
+
+    const deps: BenchmarkRunnerDeps = {
+      gpu: mockGpu,
+      resources: env.resources,
+      bufferPool: {} as IGpuBufferPool,
+      pipelines: env.pipelines,
+      bindGroups: env.bindGroups,
+      errors: {
+        attach: vi.fn(),
+        reset: vi.fn(),
+        isDeviceLost: () => false,
+        getCounts: () => ({
+          deviceLost: 0,
+          validationErrors: 0,
+          shaderErrors: 0,
+          allocationErrors: 0,
+        }),
+        getRecentErrors: () => [],
+      } as unknown as IGpuErrorMonitor,
+    };
+
+    const mockRunner = {
+      run: vi.fn(async (cfg: ScenarioRunConfig): Promise<BenchmarkRunOutput> => {
+        seenConfigs.push(cfg);
+        const rep = makeMockReport(cfg);
+        rep.metrics.frameTimeP95Ms = 8.5;
+        if (cfg.scenarioId === '02-building-density' && (cfg.counts?.buildings ?? 0) >= 10_000) {
+          rep.metrics.gpuFrameP95Ms = 20.5;
+        } else {
+          rep.metrics.gpuFrameP95Ms = 9.5;
+        }
+        return { reports: [rep], repeats: [], aborted: false };
+      }),
+      requestStop: vi.fn(),
+      isRunning: () => false,
+    } as unknown as BenchmarkRunner;
+
+    const prober = new ResourceCeilingProber(deps, mockRunner);
+    const report = await prober.start({
+      ...DEFAULT_CEILING_CONFIG,
+      targetFps: 60,
+      qualityTier: 'realistic-game',
+      probes: ['max-buildings', 'max-trees', 'max-city-scale'],
+      binaryRefineSteps: 2,
+      stepCooldownMs: 0,
+    });
+
+    const bldgRes = report.results.find((r) => r.id === 'max-buildings')!;
+    expect(bldgRes.steps[0]?.value).toBe(2_500);
+    expect(bldgRes.status).toBe('confirmed');
+    expect(bldgRes.measuredMax).toBeGreaterThanOrEqual(5_000);
+    expect(bldgRes.measuredMax).toBeLessThan(10_000);
+
+    const treeRes = report.results.find((r) => r.id === 'max-trees')!;
+    expect(treeRes.steps[0]?.value).toBe(10_000);
+
+    const cityRes = report.results.find((r) => r.id === 'max-city-scale')!;
+    expect(cityRes.steps[0]?.value).toBe(0.5);
+
+    expect(seenConfigs.every((c) => c.warmupSeconds >= 0.55)).toBe(true);
+    expect(env.device.queue.onSubmittedWorkDone).toHaveBeenCalled();
   });
 });
