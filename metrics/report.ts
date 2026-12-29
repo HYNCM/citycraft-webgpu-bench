@@ -57,6 +57,7 @@ export function buildBenchmarkReportV1(input: BuildReportInput): BenchmarkReport
       seed: config.seed,
       resolution: [config.resolution[0], config.resolution[1]],
       durationSeconds: config.durationSeconds,
+      qualityTier: config.qualityTier ?? 'standard',
     },
     workload: {
       buildings: workload.buildings,

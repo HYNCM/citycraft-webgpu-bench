@@ -11,6 +11,7 @@ import {
   generateVehicles,
   getWorkloadCounts,
   type CityLayoutData,
+  type QualityTier,
 } from '../../data/index.js';
 import {
   BuildingRenderer,
@@ -21,6 +22,7 @@ import {
   createProceduralTextureSet,
   PedestrianRenderer,
   RoadRenderer,
+  ShadowMapSystem,
   TerrainRenderer,
   VehicleRenderer,
   VegetationRenderer,
@@ -67,6 +69,7 @@ export class IntegratedCityScenario implements BenchmarkScenario {
   private readonly pose: CameraPose = createCameraPose();
 
   private textures: ProceduralTextureSet | null = null;
+  private shadowMap: ShadowMapSystem | null = null;
   private terrainRenderer: TerrainRenderer | null = null;
   private roadRenderer: RoadRenderer | null = null;
   private buildingRenderer: BuildingRenderer | null = null;
@@ -75,6 +78,7 @@ export class IntegratedCityScenario implements BenchmarkScenario {
   private pedestrianRenderer: PedestrianRenderer | null = null;
   private gpuVehicleCompute: GpuVehicleCompute | null = null;
 
+  private qualityTier: QualityTier = 'standard';
   private totalVehicleCount = 0;
   private visibleBuildings = 0;
   private visibleTrees = 0;
@@ -97,6 +101,8 @@ export class IntegratedCityScenario implements BenchmarkScenario {
     const workgroupSize = resolveWorkgroupSize(opts.workgroupSize);
     const sampledReadback = opts.sampledReadback !== false;
     this.usePbrTextures = opts.usePbrTextures !== false;
+    this.qualityTier =
+      ctx.config.qualityTier === 'realistic-game' ? 'realistic-game' : 'standard';
 
     this.city = generateCityLayout({
       seed: ctx.config.seed,
@@ -135,16 +141,29 @@ export class IntegratedCityScenario implements BenchmarkScenario {
       ctx.gpu.device,
       ctx.resources,
       `${OWNER}:textures`,
+      { qualityTier: this.qualityTier },
     );
     this.terrainRenderer = new TerrainRenderer(rCtx, WORLD_SIZE_METERS);
     this.roadRenderer = new RoadRenderer(rCtx, this.textures);
     this.roadRenderer.buildFromNetwork(this.city.roadNetwork, 'by-chunk', ctx.counters);
 
-    this.buildingRenderer = new BuildingRenderer(rCtx, this.textures);
+    this.buildingRenderer = new BuildingRenderer(rCtx, this.textures, undefined, {
+      qualityTier: this.qualityTier,
+    });
     this.buildingRenderer.uploadInstances(this.city.buildings, ctx.counters);
 
-    this.vegetationRenderer = new VegetationRenderer(rCtx, this.textures);
+    this.vegetationRenderer = new VegetationRenderer(rCtx, this.textures, {
+      qualityTier: this.qualityTier,
+    });
     this.vegetationRenderer.uploadInstances(this.city.trees, ctx.counters);
+
+    if (this.qualityTier === 'realistic-game') {
+      this.shadowMap = new ShadowMapSystem(rCtx, { resolution: 2048, extent: 900 });
+      this.terrainRenderer.setShadowMap(this.shadowMap);
+      this.roadRenderer.setShadowMap(this.shadowMap);
+      this.buildingRenderer.setShadowMap(this.shadowMap);
+      this.vegetationRenderer.setShadowMap(this.shadowMap);
+    }
 
     this.pedestrianRenderer = new PedestrianRenderer(rCtx);
     this.pedestrianRenderer.uploadPedestrians(this.city.pedestrians, ctx.counters);
@@ -287,6 +306,22 @@ export class IntegratedCityScenario implements BenchmarkScenario {
     }
 
     const depthView = this.ensureDepthTexture(ctx.width, ctx.height);
+
+    if (this.shadowMap) {
+      this.shadowMap.updateLightCamera(this.camera.target[0], this.camera.target[2]);
+      const shadowPass = this.shadowMap.beginShadowPass(ctx.encoder, ctx.gpuTimer);
+      this.buildingRenderer.renderShadow(shadowPass, this.shadowMap, ctx.counters, {
+        lodTier: 'lod0',
+        visibleCount: this.visibleBuildings,
+      });
+      this.vegetationRenderer.renderShadow(shadowPass, this.shadowMap, ctx.counters, {
+        lodTier: 'lod0',
+        visibleCount: this.visibleTrees,
+        timeSeconds: ctx.timeSeconds,
+      });
+      shadowPass.end();
+    }
+
     const timestampWrites = ctx.gpuTimer.getPassTimestampWrites('integrated-city') as
       | GPURenderPassTimestampWrites
       | undefined;
@@ -358,6 +393,8 @@ export class IntegratedCityScenario implements BenchmarkScenario {
       this.chunkManager.dispose(this.resources);
     }
     this.chunkManager = null;
+    this.shadowMap?.dispose();
+    this.shadowMap = null;
     this.vehicleRenderer?.dispose();
     this.vehicleRenderer = null;
     this.pedestrianRenderer?.dispose();

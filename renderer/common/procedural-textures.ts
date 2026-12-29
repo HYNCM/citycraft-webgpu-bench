@@ -9,7 +9,36 @@ import type {
   IGpuResourceRegistry,
   IPipelineCache,
 } from '../../core/contracts.js';
-import type { MeshData } from '../../data/schemas/types.js';
+import type { MeshData, QualityTier } from '../../data/schemas/types.js';
+
+export interface ProceduralTextureOptions {
+  qualityTier?: QualityTier;
+}
+
+export interface ProceduralAtlasSizes {
+  buildingSize: number;
+  foliageSize: number;
+  roadSize: number;
+}
+
+export function resolveProceduralAtlasSizes(
+  maxTextureDimension2D: number,
+  qualityTier: QualityTier = 'standard',
+): ProceduralAtlasSizes {
+  if (qualityTier !== 'realistic-game') {
+    return {
+      buildingSize: 256,
+      foliageSize: 128,
+      roadSize: 256,
+    };
+  }
+  const maxDim = Math.max(256, Math.floor(maxTextureDimension2D || 8192));
+  return {
+    buildingSize: Math.min(4096, maxDim),
+    foliageSize: Math.min(1024, maxDim),
+    roadSize: Math.min(2048, maxDim),
+  };
+}
 
 export type BatchStrategy =
   | 'single'
@@ -233,6 +262,8 @@ export function createQuadMeshData(width = 1, height = 1): MeshData {
 }
 
 export interface ProceduralTextureSet {
+  qualityTier: QualityTier;
+  buildingAtlasSize: number;
   buildingAlbedo: GPUTexture;
   buildingNormal: GPUTexture;
   buildingRoughnessMetallic: GPUTexture;
@@ -250,6 +281,11 @@ function hash2D(x: number, y: number, seed: number): number {
   return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
 }
 
+const TEXTURE_USAGE_SAMPLED_DST =
+  typeof GPUTextureUsage !== 'undefined'
+    ? GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
+    : 0x06;
+
 function uploadRgbaTexture(
   device: GPUDevice,
   resources: IGpuResourceRegistry,
@@ -263,7 +299,7 @@ function uploadRgbaTexture(
     label,
     size: { width, height, depthOrArrayLayers: 1 },
     format: 'rgba8unorm',
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    usage: TEXTURE_USAGE_SAMPLED_DST,
   });
 
   device.queue.writeTexture(
@@ -277,30 +313,18 @@ function uploadRgbaTexture(
   return texture;
 }
 
-/**
- * Generates procedural building facade PBR textures (albedo, normal, roughness/metallic).
- */
-export function createBuildingFacadeTextures(
-  device: GPUDevice,
-  resources: IGpuResourceRegistry,
-  owner: string,
-  size = 256,
-): {
-  albedo: GPUTexture;
-  normal: GPUTexture;
-  roughnessMetallic: GPUTexture;
-} {
-  const pixelCount = size * size;
-  const albedoData = new Uint8Array(pixelCount * 4);
-  const normalData = new Uint8Array(pixelCount * 4);
-  const rmData = new Uint8Array(pixelCount * 4);
-
+function generateFacadeTile(
+  tileSize: number,
+  albedoOut: Uint8Array,
+  normalOut: Uint8Array,
+  rmOut: Uint8Array,
+): void {
   const cellW = 32;
   const cellH = 32;
 
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const idx = (y * size + x) * 4;
+  for (let y = 0; y < tileSize; y++) {
+    for (let x = 0; x < tileSize; x++) {
+      const idx = (y * tileSize + x) * 4;
       const lx = x % cellW;
       const ly = y % cellH;
       const gx = Math.floor(x / cellW);
@@ -314,74 +338,187 @@ export function createBuildingFacadeTextures(
       if (isWindow) {
         const lit = hash2D(gx, gy, 42) > 0.65;
         const grad = (ly / cellH) * 28;
-        albedoData[idx] = Math.min(255, Math.max(0, (lit ? 195 : 58) + grad + noise * 0.4));
-        albedoData[idx + 1] = Math.min(255, Math.max(0, (lit ? 205 : 88) + grad + noise * 0.4));
-        albedoData[idx + 2] = Math.min(255, Math.max(0, (lit ? 180 : 124) + grad + noise * 0.4));
-        albedoData[idx + 3] = 255;
+        albedoOut[idx] = Math.min(255, Math.max(0, (lit ? 195 : 58) + grad + noise * 0.4));
+        albedoOut[idx + 1] = Math.min(255, Math.max(0, (lit ? 205 : 88) + grad + noise * 0.4));
+        albedoOut[idx + 2] = Math.min(255, Math.max(0, (lit ? 180 : 124) + grad + noise * 0.4));
+        albedoOut[idx + 3] = 255;
 
-        // Smooth recessed glass normal
-        normalData[idx] = 128;
-        normalData[idx + 1] = 128;
-        normalData[idx + 2] = 255;
-        normalData[idx + 3] = 255;
+        normalOut[idx] = 128;
+        normalOut[idx + 1] = 128;
+        normalOut[idx + 2] = 255;
+        normalOut[idx + 3] = 255;
 
-        // Low roughness, moderate-high metallic for glass
-        rmData[idx] = 38; // roughness ~0.15
-        rmData[idx + 1] = 210; // metallic ~0.82
-        rmData[idx + 2] = 255;
-        rmData[idx + 3] = 255;
+        rmOut[idx] = 38;
+        rmOut[idx + 1] = 210;
+        rmOut[idx + 2] = 255;
+        rmOut[idx + 3] = 255;
       } else if (isFrame) {
-        albedoData[idx] = 74;
-        albedoData[idx + 1] = 78;
-        albedoData[idx + 2] = 84;
-        albedoData[idx + 3] = 255;
+        albedoOut[idx] = 74;
+        albedoOut[idx + 1] = 78;
+        albedoOut[idx + 2] = 84;
+        albedoOut[idx + 3] = 255;
 
-        // Beveled frame normal
         const nx = lx === 3 ? 96 : lx === cellW - 4 ? 160 : 128;
         const ny = ly === 4 ? 96 : ly === cellH - 5 ? 160 : 128;
-        normalData[idx] = nx;
-        normalData[idx + 1] = ny;
-        normalData[idx + 2] = 240;
-        normalData[idx + 3] = 255;
+        normalOut[idx] = nx;
+        normalOut[idx + 1] = ny;
+        normalOut[idx + 2] = 240;
+        normalOut[idx + 3] = 255;
 
-        rmData[idx] = 110;
-        rmData[idx + 1] = 160;
-        rmData[idx + 2] = 255;
-        rmData[idx + 3] = 255;
+        rmOut[idx] = 110;
+        rmOut[idx + 1] = 160;
+        rmOut[idx + 2] = 255;
+        rmOut[idx + 3] = 255;
       } else {
         const base = 168 + noise;
-        albedoData[idx] = Math.min(255, Math.max(0, base));
-        albedoData[idx + 1] = Math.min(255, Math.max(0, base - 4));
-        albedoData[idx + 2] = Math.min(255, Math.max(0, base - 10));
-        albedoData[idx + 3] = 255;
+        albedoOut[idx] = Math.min(255, Math.max(0, base));
+        albedoOut[idx + 1] = Math.min(255, Math.max(0, base - 4));
+        albedoOut[idx + 2] = Math.min(255, Math.max(0, base - 10));
+        albedoOut[idx + 3] = 255;
 
-        normalData[idx] = Math.min(255, Math.max(0, 128 + noise * 1.2));
-        normalData[idx + 1] = Math.min(255, Math.max(0, 128 - noise * 1.2));
-        normalData[idx + 2] = 250;
-        normalData[idx + 3] = 255;
+        normalOut[idx] = Math.min(255, Math.max(0, 128 + noise * 1.2));
+        normalOut[idx + 1] = Math.min(255, Math.max(0, 128 - noise * 1.2));
+        normalOut[idx + 2] = 250;
+        normalOut[idx + 3] = 255;
 
-        // Rough concrete
-        rmData[idx] = 215;
-        rmData[idx + 1] = 12;
-        rmData[idx + 2] = 255;
-        rmData[idx + 3] = 255;
+        rmOut[idx] = 215;
+        rmOut[idx + 1] = 12;
+        rmOut[idx + 2] = 255;
+        rmOut[idx + 3] = 255;
       }
     }
   }
+}
 
-  return {
-    albedo: uploadRgbaTexture(device, resources, owner, 'proc-building-albedo', size, size, albedoData),
-    normal: uploadRgbaTexture(device, resources, owner, 'proc-building-normal', size, size, normalData),
-    roughnessMetallic: uploadRgbaTexture(
-      device,
-      resources,
-      owner,
-      'proc-building-rm',
-      size,
-      size,
-      rmData,
-    ),
-  };
+function tileIntoBuffer(
+  tile: Uint8Array,
+  tileSize: number,
+  target: Uint8Array,
+  targetSize: number,
+  paintExpansionSeams: boolean,
+): void {
+  const rowBytes = tileSize * 4;
+  const fullRowBytes = targetSize * 4;
+  const tilesPerAxis = Math.ceil(targetSize / tileSize);
+
+  // Build first strip of height tileSize across full width
+  for (let ty = 0; ty < tileSize && ty < targetSize; ty++) {
+    const srcRow = tile.subarray(ty * rowBytes, (ty + 1) * rowBytes);
+    const dstRowStart = ty * fullRowBytes;
+    for (let tx = 0; tx < tilesPerAxis; tx++) {
+      const dstOffset = dstRowStart + tx * rowBytes;
+      const copyLen = Math.min(rowBytes, fullRowBytes - tx * rowBytes);
+      target.set(copyLen === rowBytes ? srcRow : srcRow.subarray(0, copyLen), dstOffset);
+    }
+  }
+
+  // Stamp the full-width strip vertically
+  const stripHeight = Math.min(tileSize, targetSize);
+  const stripBytes = stripHeight * fullRowBytes;
+  const firstStrip = target.subarray(0, stripBytes);
+  for (let ty = 1; ty < tilesPerAxis; ty++) {
+    const dstY = ty * tileSize;
+    if (dstY >= targetSize) break;
+    const rowsLeft = Math.min(stripHeight, targetSize - dstY);
+    const bytesToCopy = rowsLeft * fullRowBytes;
+    target.set(
+      bytesToCopy === stripBytes ? firstStrip : firstStrip.subarray(0, bytesToCopy),
+      dstY * fullRowBytes,
+    );
+  }
+
+  if (paintExpansionSeams) {
+    // Subtle architectural expansion joint lines every 512px
+    for (let sy = tileSize; sy < targetSize; sy += tileSize) {
+      const rowOff = sy * fullRowBytes;
+      for (let x = 0; x < targetSize; x++) {
+        const p = rowOff + x * 4;
+        target[p] = 86;
+        target[p + 1] = 90;
+        target[p + 2] = 96;
+      }
+    }
+  }
+}
+
+/**
+ * Generates procedural building facade PBR textures (albedo, normal, roughness/metallic).
+ * Uses fast 512x512 tile stamping + sequential single-buffer reuse for 4K (4096x4096) atlases.
+ */
+export function createBuildingFacadeTextures(
+  device: GPUDevice,
+  resources: IGpuResourceRegistry,
+  owner: string,
+  size = 256,
+): {
+  albedo: GPUTexture;
+  normal: GPUTexture;
+  roughnessMetallic: GPUTexture;
+} {
+  if (size <= 512) {
+    const pixelCount = size * size;
+    const albedoData = new Uint8Array(pixelCount * 4);
+    const normalData = new Uint8Array(pixelCount * 4);
+    const rmData = new Uint8Array(pixelCount * 4);
+    generateFacadeTile(size, albedoData, normalData, rmData);
+    return {
+      albedo: uploadRgbaTexture(device, resources, owner, 'proc-building-albedo', size, size, albedoData),
+      normal: uploadRgbaTexture(device, resources, owner, 'proc-building-normal', size, size, normalData),
+      roughnessMetallic: uploadRgbaTexture(
+        device,
+        resources,
+        owner,
+        'proc-building-rm',
+        size,
+        size,
+        rmData,
+      ),
+    };
+  }
+
+  const tileSize = 512;
+  const tileBytes = tileSize * tileSize * 4;
+  const tileAlbedo = new Uint8Array(tileBytes);
+  const tileNormal = new Uint8Array(tileBytes);
+  const tileRm = new Uint8Array(tileBytes);
+  generateFacadeTile(tileSize, tileAlbedo, tileNormal, tileRm);
+
+  const scratch = new Uint8Array(size * size * 4);
+
+  tileIntoBuffer(tileAlbedo, tileSize, scratch, size, true);
+  const albedo = uploadRgbaTexture(
+    device,
+    resources,
+    owner,
+    `proc-building-albedo-${size}`,
+    size,
+    size,
+    scratch,
+  );
+
+  tileIntoBuffer(tileNormal, tileSize, scratch, size, false);
+  const normal = uploadRgbaTexture(
+    device,
+    resources,
+    owner,
+    `proc-building-normal-${size}`,
+    size,
+    size,
+    scratch,
+  );
+
+  tileIntoBuffer(tileRm, tileSize, scratch, size, false);
+  const roughnessMetallic = uploadRgbaTexture(
+    device,
+    resources,
+    owner,
+    `proc-building-rm-${size}`,
+    size,
+    size,
+    scratch,
+  );
+
+  return { albedo, normal, roughnessMetallic };
 }
 
 /**
@@ -477,10 +614,31 @@ export function createProceduralTextureSet(
   device: GPUDevice,
   resources: IGpuResourceRegistry,
   owner = 'procedural-textures',
+  options: ProceduralTextureOptions = {},
 ): ProceduralTextureSet {
-  const building = createBuildingFacadeTextures(device, resources, owner);
-  const foliageLeafMask = createFoliageLeafTexture(device, resources, owner);
-  const roadAsphalt = createRoadTexture(device, resources, owner);
+  const qualityTier: QualityTier =
+    options.qualityTier === 'realistic-game' ? 'realistic-game' : 'standard';
+  const maxDim = device.limits?.maxTextureDimension2D ?? 8192;
+  const sizes = resolveProceduralAtlasSizes(maxDim, qualityTier);
+
+  const building = createBuildingFacadeTextures(
+    device,
+    resources,
+    owner,
+    sizes.buildingSize,
+  );
+  const foliageLeafMask = createFoliageLeafTexture(
+    device,
+    resources,
+    owner,
+    sizes.foliageSize,
+  );
+  const roadAsphalt = createRoadTexture(
+    device,
+    resources,
+    owner,
+    sizes.roadSize,
+  );
   const whiteFallback = createDefaultWhiteTexture(device, resources, owner);
 
   const linearSampler = device.createSampler({
@@ -499,9 +657,12 @@ export function createProceduralTextureSet(
     mipmapFilter: 'linear',
     addressModeU: 'repeat',
     addressModeV: 'repeat',
+    maxAnisotropy: qualityTier === 'realistic-game' ? 4 : 1,
   });
 
   return {
+    qualityTier,
+    buildingAtlasSize: sizes.buildingSize,
     buildingAlbedo: building.albedo,
     buildingNormal: building.normal,
     buildingRoughnessMetallic: building.roughnessMetallic,

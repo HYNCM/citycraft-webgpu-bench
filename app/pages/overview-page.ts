@@ -3,6 +3,7 @@ import {
   formatArchetypeName,
   formatBottleneckName,
   formatNumber,
+  formatQualityTierLabel,
   formatStageStatusBadge,
   formatStateLabel,
   type AppState,
@@ -170,6 +171,10 @@ export class OverviewPage {
             <div class="kv-row">
               <span class="kv-key">测试模式 / 分辨率</span>
               <span class="kv-val tabular-nums">${escapeHtml(state.config.mode.toUpperCase())} · ${state.config.resolution[0]}×${state.config.resolution[1]}</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-key">画质档位</span>
+              <span class="kv-val">${state.config.qualityTier === 'realistic-game' ? `<span class="badge badge-cyan">${escapeHtml(formatQualityTierLabel(state.config.qualityTier))}</span>` : escapeHtml(formatQualityTierLabel(state.config.qualityTier))}</span>
             </div>
             <div class="kv-row">
               <span class="kv-key">预热 / 采样 / 重复</span>

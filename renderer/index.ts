@@ -5,6 +5,7 @@ export {
   INTEGRATED_CITY_SEGMENTS,
   OrbitCameraController,
   computeLookAtMatrix,
+  computeOrthoZeroToOne,
   computePerspectiveZeroToOne,
   createCameraPose,
   multiplyMat4,
@@ -29,15 +30,28 @@ export {
   createQuadMeshData,
   createRegisteredBuffer,
   createRoadTexture,
+  resolveProceduralAtlasSizes,
   uploadMeshData,
 } from './common/procedural-textures.js';
 export type {
   BatchStrategy,
   GpuMeshBuffers,
   LodTier,
+  ProceduralAtlasSizes,
+  ProceduralTextureOptions,
   ProceduralTextureSet,
   RendererContext,
 } from './common/procedural-textures.js';
+
+export {
+  ShadowMapSystem,
+  createFallbackShadowResources,
+} from './common/shadow-map.js';
+export type {
+  FallbackShadowResources,
+  ShadowMapOptions,
+  ShadowRenderMeshOptions,
+} from './common/shadow-map.js';
 
 export { BuildingRenderer } from './buildings/building-renderer.js';
 export type { BuildingRenderOptions } from './buildings/building-renderer.js';
@@ -72,3 +86,4 @@ export { default as roadWgsl } from './shaders/road.wgsl?raw';
 export { default as vehicleWgsl } from './shaders/vehicle.wgsl?raw';
 export { default as pedestrianCrowdWgsl } from './shaders/pedestrian-crowd.wgsl?raw';
 export { default as terrainWgsl } from './shaders/terrain.wgsl?raw';
+export { default as shadowDepthWgsl } from './shaders/shadow-depth.wgsl?raw';

@@ -11,6 +11,7 @@ import {
   DEFAULT_WORLD_SIZE_METERS,
   INSTANCE_BYTE_STRIDE,
   type ChunkMetadata,
+  type QualityTier,
   createCityGrid,
   generateVegetation,
   getWorkloadCounts,
@@ -19,6 +20,8 @@ import {
   Camera,
   type LodTier,
   type ProceduralTextureSet,
+  type RendererContext,
+  ShadowMapSystem,
   VegetationRenderer,
   createProceduralTextureSet,
   createRegisteredBuffer,
@@ -77,8 +80,10 @@ export class VegetationDensityScenario implements BenchmarkScenario {
   private culling: VegetationCullingMode = 'gpu-compact-indirect';
   private lodNearDist = 250;
   private lodMidDist = 900;
+  private qualityTier: QualityTier = 'standard';
 
   private textures: ProceduralTextureSet | null = null;
+  private shadowMap: ShadowMapSystem | null = null;
   private vegetationRenderer: VegetationRenderer | null = null;
   private culler: GpuInstanceCuller | null = null;
   private cullInstanceBuffer: GPUBuffer | null = null;
@@ -103,6 +108,8 @@ export class VegetationDensityScenario implements BenchmarkScenario {
     this.culling = parseCulling(opts?.culling);
     this.lodNearDist = parseDistance(opts?.lodNearDist, 250);
     this.lodMidDist = parseDistance(opts?.lodMidDist, 900);
+    this.qualityTier =
+      ctx.config.qualityTier === 'realistic-game' ? 'realistic-game' : 'standard';
 
     const counts = getWorkloadCounts(ctx.config.profile, ctx.config.counts);
     const scaleOverride = opts?.scale;
@@ -122,18 +129,24 @@ export class VegetationDensityScenario implements BenchmarkScenario {
       grid.worldSizeMeters,
     );
 
-    this.textures = createProceduralTextureSet(ctx.gpu.device, ctx.resources, `${OWNER}-tex`);
-    this.vegetationRenderer = new VegetationRenderer(
-      {
-        device: ctx.gpu.device,
-        resources: ctx.resources,
-        pipelines: ctx.pipelines,
-        bindGroups: ctx.bindGroups,
-        colorFormat: ctx.gpu.presentationFormat,
-        depthFormat: DEPTH_FORMAT,
-      },
-      this.textures,
-    );
+    this.textures = createProceduralTextureSet(ctx.gpu.device, ctx.resources, `${OWNER}-tex`, {
+      qualityTier: this.qualityTier,
+    });
+    const rCtx: RendererContext = {
+      device: ctx.gpu.device,
+      resources: ctx.resources,
+      pipelines: ctx.pipelines,
+      bindGroups: ctx.bindGroups,
+      colorFormat: ctx.gpu.presentationFormat,
+      depthFormat: DEPTH_FORMAT,
+    };
+    this.vegetationRenderer = new VegetationRenderer(rCtx, this.textures, {
+      qualityTier: this.qualityTier,
+    });
+    if (this.qualityTier === 'realistic-game') {
+      this.shadowMap = new ShadowMapSystem(rCtx, { resolution: 2048, extent: 1200 });
+      this.vegetationRenderer.setShadowMap(this.shadowMap);
+    }
 
     this.culler = new GpuInstanceCuller(ctx.gpu.device, ctx.resources, {
       maxInstances: Math.max(1, this.treeCount),
@@ -245,13 +258,14 @@ export class VegetationDensityScenario implements BenchmarkScenario {
       this.camera.position[1],
       this.camera.position[2],
     );
+    const nearDist = this.qualityTier === 'realistic-game' ? Math.max(this.lodNearDist, 1600) : this.lodNearDist;
     const lodTier: LodTier =
-      camDist < this.lodNearDist
+      camDist < nearDist
         ? 'lod0'
         : camDist < this.lodMidDist
           ? 'lod1'
           : 'lod2';
-    const indexCount = lodTier === 'lod2' ? 6 : 36;
+    const indexCount = this.vegetationRenderer.getMeshIndexCount(lodTier);
 
     const useGpuCull = this.culling === 'gpu-compact-indirect';
     if (useGpuCull) {
@@ -272,6 +286,17 @@ export class VegetationDensityScenario implements BenchmarkScenario {
         ctx.counters,
         ctx.gpuTimer,
       );
+    }
+
+    if (this.shadowMap) {
+      this.shadowMap.updateLightCamera(this.camera.target[0], this.camera.target[2]);
+      const shadowPass = this.shadowMap.beginShadowPass(ctx.encoder, ctx.gpuTimer);
+      this.vegetationRenderer.renderShadow(shadowPass, this.shadowMap, ctx.counters, {
+        lodTier,
+        visibleCount: this.cpuVisibleCount,
+        timeSeconds: ctx.timeSeconds,
+      });
+      shadowPass.end();
     }
 
     const timestampWrites = ctx.gpuTimer.getPassTimestampWrites(
@@ -329,10 +354,12 @@ export class VegetationDensityScenario implements BenchmarkScenario {
     if (this.disposed) return;
     this.disposed = true;
     this.culler?.dispose();
+    this.shadowMap?.dispose();
     this.vegetationRenderer?.dispose();
     this.textures?.dispose();
     this.resources?.destroyByOwner(OWNER);
     this.culler = null;
+    this.shadowMap = null;
     this.vegetationRenderer = null;
     this.textures = null;
     this.cullInstanceBuffer = null;

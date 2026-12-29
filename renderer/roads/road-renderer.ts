@@ -10,6 +10,11 @@ import {
   createRegisteredBuffer,
   uploadMeshData,
 } from '../common/procedural-textures.js';
+import {
+  type FallbackShadowResources,
+  type ShadowMapSystem,
+  createFallbackShadowResources,
+} from '../common/shadow-map.js';
 import roadWgsl from '../shaders/road.wgsl?raw';
 
 export interface RoadRenderOptions {
@@ -18,7 +23,7 @@ export interface RoadRenderOptions {
   ambient?: number;
 }
 
-const ROAD_UNIFORM_FLOATS = 24;
+const ROAD_UNIFORM_FLOATS = 44;
 
 interface RoadBatch {
   key: string;
@@ -128,11 +133,14 @@ export class RoadRenderer {
   private readonly owner = 'road-renderer';
   private readonly uniformData = new Float32Array(ROAD_UNIFORM_FLOATS);
   private readonly uniformBuffer: GPUBuffer;
+  private readonly fallbackShadow: FallbackShadowResources;
 
   private batches: RoadBatch[] = [];
   private pipeline: GPURenderPipeline | null = null;
   private uniformBg: GPUBindGroup | null = null;
   private textureBg: GPUBindGroup | null = null;
+  private shadowBg: GPUBindGroup | null = null;
+  private shadowMap: ShadowMapSystem | null = null;
   private disposed = false;
 
   constructor(ctx: RendererContext, textures?: ProceduralTextureSet) {
@@ -147,10 +155,35 @@ export class RoadRenderer {
       GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     );
 
+    this.fallbackShadow = createFallbackShadowResources(
+      ctx.device,
+      ctx.resources,
+      this.owner,
+    );
+
     this.ensurePipeline();
+    this.setShadowMap(null);
     if (textures) {
       this.setTextures(textures);
     }
+  }
+
+  public setShadowMap(shadowMap: ShadowMapSystem | null): void {
+    this.shadowMap = shadowMap;
+    if (!this.pipeline) return;
+    this.ctx.bindGroups.invalidate('road-shadow-bg');
+    const sampler = shadowMap ? shadowMap.getComparisonSampler() : this.fallbackShadow.sampler;
+    const view = shadowMap ? shadowMap.getShadowTextureView() : this.fallbackShadow.view;
+    this.shadowBg = this.ctx.bindGroups.getOrCreate('road-shadow-bg', () =>
+      this.ctx.device.createBindGroup({
+        label: 'road-shadow-bg',
+        layout: this.pipeline!.getBindGroupLayout(2),
+        entries: [
+          { binding: 0, resource: sampler },
+          { binding: 1, resource: view },
+        ],
+      }),
+    );
   }
 
   private ensurePipeline(): void {
@@ -298,6 +331,7 @@ export class RoadRenderer {
       !this.pipeline ||
       !this.uniformBg ||
       !this.textureBg ||
+      !this.shadowBg ||
       this.batches.length === 0
     ) {
       return;
@@ -308,6 +342,11 @@ export class RoadRenderer {
     this.uniformData[21] = options.ambient ?? 0.35;
     this.uniformData[22] = 0;
     this.uniformData[23] = 0;
+    if (this.shadowMap) {
+      this.shadowMap.writeShadowUniforms(this.uniformData, 24);
+    } else {
+      this.uniformData.fill(0, 24, ROAD_UNIFORM_FLOATS);
+    }
 
     this.ctx.device.queue.writeBuffer(this.uniformBuffer, 0, this.uniformData);
     counters.recordBufferUpload(this.uniformData.byteLength);
@@ -317,6 +356,8 @@ export class RoadRenderer {
 
     pass.setBindGroup(0, this.uniformBg);
     pass.setBindGroup(1, this.textureBg);
+    pass.setBindGroup(2, this.shadowBg);
+    counters.recordBindGroupSet();
     counters.recordBindGroupSet();
     counters.recordBindGroupSet();
 

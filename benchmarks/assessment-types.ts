@@ -3,6 +3,7 @@ import type {
   DeviceReport,
   ErrorCounts,
   MemoryBudgetLevel,
+  QualityTier,
   ScenarioId,
   WorkloadCounts,
 } from '../data/schemas/types.js';
@@ -70,6 +71,7 @@ export interface AssessmentConfig {
   repeatCount: number;
   cooldownMs: number;
   targetFps: 30 | 60;
+  qualityTier: QualityTier;
   include60FpsSearch: boolean;
   safetyMarginPct: number;
   maxSearchSteps: number;
@@ -377,6 +379,7 @@ export const DEFAULT_ASSESSMENT_CONFIGS: Record<TestModePreset, AssessmentConfig
     repeatCount: 1,
     cooldownMs: 120,
     targetFps: 30,
+    qualityTier: 'standard',
     include60FpsSearch: false,
     safetyMarginPct: 20,
     maxSearchSteps: 5,
@@ -392,6 +395,7 @@ export const DEFAULT_ASSESSMENT_CONFIGS: Record<TestModePreset, AssessmentConfig
     repeatCount: 2,
     cooldownMs: 250,
     targetFps: 30,
+    qualityTier: 'standard',
     include60FpsSearch: true,
     safetyMarginPct: 20,
     maxSearchSteps: 7,
@@ -407,6 +411,7 @@ export const DEFAULT_ASSESSMENT_CONFIGS: Record<TestModePreset, AssessmentConfig
     repeatCount: 3,
     cooldownMs: 400,
     targetFps: 30,
+    qualityTier: 'standard',
     include60FpsSearch: true,
     safetyMarginPct: 20,
     maxSearchSteps: 9,
@@ -423,6 +428,7 @@ export const DEFAULT_ASSESSMENT_CONFIGS: Record<TestModePreset, AssessmentConfig
     repeatCount: 1,
     cooldownMs: 150,
     targetFps: 30,
+    qualityTier: 'standard',
     include60FpsSearch: false,
     safetyMarginPct: 20,
     maxSearchSteps: 6,

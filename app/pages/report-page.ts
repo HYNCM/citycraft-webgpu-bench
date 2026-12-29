@@ -5,6 +5,7 @@ import {
   formatGpuTime,
   formatMs,
   formatNumber,
+  formatQualityTierLabel,
   formatStageStatusBadge,
   formatVerdictBadge,
   type AppState,
@@ -81,6 +82,7 @@ export class ReportPage {
             <span class="${verdictInfo.badgeClass}" data-testid="report-verdict-badge">${verdictInfo.text}</span>
             <span class="badge badge-blue">isRealMeasurement: ${String(report.isRealMeasurement)}</span>
             <span class="badge">${escapeHtml(report.testProfile.toUpperCase())}</span>
+            <span class="badge ${report.config.qualityTier === 'realistic-game' ? 'badge-cyan' : ''}">${escapeHtml(formatQualityTierLabel(report.config.qualityTier))}</span>
           </div>
           <h2 class="hero-title">CityCraft WebGPU 城市容量评估报告</h2>
           <p class="hero-desc">

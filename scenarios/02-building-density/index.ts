@@ -11,6 +11,7 @@ import {
   DEFAULT_WORLD_SIZE_METERS,
   INSTANCE_BYTE_STRIDE,
   type ChunkMetadata,
+  type QualityTier,
   createCityGrid,
   generateBuildings,
   getWorkloadCounts,
@@ -21,6 +22,8 @@ import {
   Camera,
   type LodTier,
   type ProceduralTextureSet,
+  type RendererContext,
+  ShadowMapSystem,
   createProceduralTextureSet,
   createRegisteredBuffer,
 } from '../../renderer/index.js';
@@ -78,8 +81,10 @@ export class BuildingDensityScenario implements BenchmarkScenario {
   private material: BuildingMaterialMode = 'pbr';
   private culling: BuildingCullingMode = 'gpu-compact-indirect';
   private useLod = true;
+  private qualityTier: QualityTier = 'standard';
 
   private textures: ProceduralTextureSet | null = null;
+  private shadowMap: ShadowMapSystem | null = null;
   private buildingRenderer: BuildingRenderer | null = null;
   private culler: GpuInstanceCuller | null = null;
   private instanceBuffer: GPUBuffer | null = null;
@@ -103,6 +108,8 @@ export class BuildingDensityScenario implements BenchmarkScenario {
     this.material = parseMaterial(opts?.material);
     this.culling = parseCulling(opts?.culling);
     this.useLod = opts?.useLod !== false;
+    this.qualityTier =
+      ctx.config.qualityTier === 'realistic-game' ? 'realistic-game' : 'standard';
 
     const counts = getWorkloadCounts(ctx.config.profile, ctx.config.counts);
     const scaleOverride = opts?.scale;
@@ -122,18 +129,24 @@ export class BuildingDensityScenario implements BenchmarkScenario {
       grid.worldSizeMeters,
     );
 
-    this.textures = createProceduralTextureSet(ctx.gpu.device, ctx.resources, `${OWNER}-tex`);
-    this.buildingRenderer = new BuildingRenderer(
-      {
-        device: ctx.gpu.device,
-        resources: ctx.resources,
-        pipelines: ctx.pipelines,
-        bindGroups: ctx.bindGroups,
-        colorFormat: ctx.gpu.presentationFormat,
-        depthFormat: DEPTH_FORMAT,
-      },
-      this.textures,
-    );
+    this.textures = createProceduralTextureSet(ctx.gpu.device, ctx.resources, `${OWNER}-tex`, {
+      qualityTier: this.qualityTier,
+    });
+    const rCtx: RendererContext = {
+      device: ctx.gpu.device,
+      resources: ctx.resources,
+      pipelines: ctx.pipelines,
+      bindGroups: ctx.bindGroups,
+      colorFormat: ctx.gpu.presentationFormat,
+      depthFormat: DEPTH_FORMAT,
+    };
+    this.buildingRenderer = new BuildingRenderer(rCtx, this.textures, undefined, {
+      qualityTier: this.qualityTier,
+    });
+    if (this.qualityTier === 'realistic-game') {
+      this.shadowMap = new ShadowMapSystem(rCtx, { resolution: 2048, extent: 1400 });
+      this.buildingRenderer.setShadowMap(this.shadowMap);
+    }
 
     this.culler = new GpuInstanceCuller(ctx.gpu.device, ctx.resources, {
       maxInstances: Math.max(1, this.buildingCount),
@@ -235,6 +248,20 @@ export class BuildingDensityScenario implements BenchmarkScenario {
     this.ensureDepthTexture(ctx.width, ctx.height);
     if (!this.depthView) return;
 
+    const camDist = Math.hypot(
+      this.camera.position[0],
+      this.camera.position[1],
+      this.camera.position[2],
+    );
+    const lodTier: LodTier =
+      !this.useLod || this.qualityTier === 'realistic-game'
+        ? 'lod0'
+        : camDist < 1400
+          ? 'lod0'
+          : camDist < 2200
+            ? 'lod1'
+            : 'lod2';
+
     const useGpuCull = this.culling === 'gpu-compact-indirect';
     if (useGpuCull) {
       this.culler.cullGpu(
@@ -247,13 +274,25 @@ export class BuildingDensityScenario implements BenchmarkScenario {
         this.camera.position[2],
         3800,
         'gpu-compact-indirect',
-        36,
+        this.buildingRenderer.getMeshIndexCount(lodTier),
         0,
         0,
         0,
         ctx.counters,
         ctx.gpuTimer,
       );
+    }
+
+    if (this.shadowMap) {
+      this.shadowMap.updateLightCamera(this.camera.target[0], this.camera.target[2]);
+      const shadowPass = this.shadowMap.beginShadowPass(ctx.encoder, ctx.gpuTimer);
+      this.buildingRenderer.renderShadow(shadowPass, this.shadowMap, ctx.counters, {
+        lodTier,
+        visibleCount: this.cpuVisibleCount,
+        indirectDrawArgsBuffer: useGpuCull ? this.culler.getIndirectArgsBuffer() : undefined,
+        useIndirectIndex: useGpuCull,
+      });
+      shadowPass.end();
     }
 
     const timestampWrites = ctx.gpuTimer.getPassTimestampWrites(
@@ -278,19 +317,6 @@ export class BuildingDensityScenario implements BenchmarkScenario {
       },
       timestampWrites,
     });
-
-    const camDist = Math.hypot(
-      this.camera.position[0],
-      this.camera.position[1],
-      this.camera.position[2],
-    );
-    const lodTier: LodTier = !this.useLod
-      ? 'lod0'
-      : camDist < 1400
-        ? 'lod0'
-        : camDist < 2200
-          ? 'lod1'
-          : 'lod2';
 
     this.buildingRenderer.render(pass, this.camera, ctx.counters, {
       usePbrTextures: this.material === 'pbr',
@@ -323,10 +349,12 @@ export class BuildingDensityScenario implements BenchmarkScenario {
     if (this.disposed) return;
     this.disposed = true;
     this.culler?.dispose();
+    this.shadowMap?.dispose();
     this.buildingRenderer?.dispose();
     this.textures?.dispose();
     this.resources?.destroyByOwner(OWNER);
     this.culler = null;
+    this.shadowMap = null;
     this.buildingRenderer = null;
     this.textures = null;
     this.instanceBuffer = null;

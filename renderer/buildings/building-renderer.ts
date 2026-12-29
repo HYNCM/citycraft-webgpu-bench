@@ -1,8 +1,10 @@
 import type { ICounterTracker } from '../../core/contracts.js';
+import { createHighPolyBuildingLodMeshes } from '../../data/generators/geometry.js';
 import {
   INSTANCE_BYTE_STRIDE,
   type InstanceStore,
   type MeshData,
+  type QualityTier,
 } from '../../data/schemas/types.js';
 import type { Camera } from '../camera/camera.js';
 import {
@@ -16,6 +18,11 @@ import {
   createRegisteredBuffer,
   uploadMeshData,
 } from '../common/procedural-textures.js';
+import {
+  type FallbackShadowResources,
+  type ShadowMapSystem,
+  createFallbackShadowResources,
+} from '../common/shadow-map.js';
 import basicInstancedWgsl from '../shaders/basic-instanced.wgsl?raw';
 import buildingPbrWgsl from '../shaders/building-pbr.wgsl?raw';
 
@@ -32,8 +39,12 @@ export interface BuildingRenderOptions {
   ambient?: number;
 }
 
-const BUILDING_UNIFORM_FLOATS = 28; // mat4(16) + camPos(4) + sunDir(4) + params(4)
+const BUILDING_UNIFORM_FLOATS = 48; // mat4(16) + camPos(4) + sunDir(4) + params(4) + lightViewProj(16) + shadowParams(4)
 const BASIC_UNIFORM_FLOATS = 24; // mat4(16) + camPos(4) + params(4)
+
+export interface BuildingRendererOptions {
+  qualityTier?: QualityTier;
+}
 
 export class BuildingRenderer {
   private readonly ctx: RendererContext;
@@ -44,6 +55,7 @@ export class BuildingRenderer {
 
   private readonly pbrUniformBuffer: GPUBuffer;
   private readonly basicUniformBuffer: GPUBuffer;
+  private readonly fallbackShadow: FallbackShadowResources;
 
   private readonly lodMeshes: GpuMeshBuffers[] = [];
   private instanceBuffer: GPUBuffer | null = null;
@@ -56,6 +68,8 @@ export class BuildingRenderer {
   private basicUniformBg: GPUBindGroup | null = null;
   private instanceBg: GPUBindGroup | null = null;
   private textureBg: GPUBindGroup | null = null;
+  private shadowBg: GPUBindGroup | null = null;
+  private shadowMap: ShadowMapSystem | null = null;
 
   private disposed = false;
 
@@ -63,6 +77,7 @@ export class BuildingRenderer {
     ctx: RendererContext,
     textures?: ProceduralTextureSet,
     archetypeMeshes?: readonly MeshData[],
+    options: BuildingRendererOptions = {},
   ) {
     this.ctx = ctx;
 
@@ -82,6 +97,12 @@ export class BuildingRenderer {
       'building-basic-uniforms',
       BASIC_UNIFORM_FLOATS * 4,
       GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    );
+
+    this.fallbackShadow = createFallbackShadowResources(
+      ctx.device,
+      ctx.resources,
+      this.owner,
     );
 
     this.fallbackVisibleIndicesBuffer = createRegisteredBuffer(
@@ -106,6 +127,13 @@ export class BuildingRenderer {
           ),
         );
       }
+    } else if (options.qualityTier === 'realistic-game') {
+      const [lod0, lod1, lod2] = createHighPolyBuildingLodMeshes();
+      this.lodMeshes.push(
+        uploadMeshData(ctx.device, ctx.resources, this.owner, 'building-hp-lod0', lod0),
+        uploadMeshData(ctx.device, ctx.resources, this.owner, 'building-hp-lod1', lod1),
+        uploadMeshData(ctx.device, ctx.resources, this.owner, 'building-hp-lod2', lod2),
+      );
     } else {
       // Default LOD0 (detailed tower), LOD1 (mid), LOD2 (low box)
       this.lodMeshes.push(
@@ -116,6 +144,7 @@ export class BuildingRenderer {
     }
 
     this.ensurePipelines();
+    this.setShadowMap(null);
     if (textures) {
       this.setTextures(textures);
     }
@@ -215,6 +244,64 @@ export class BuildingRenderer {
     );
   }
 
+  public setShadowMap(shadowMap: ShadowMapSystem | null): void {
+    this.shadowMap = shadowMap;
+    if (!this.pbrPipeline) return;
+    this.ctx.bindGroups.invalidate('building-shadow-bg');
+    const sampler = shadowMap ? shadowMap.getComparisonSampler() : this.fallbackShadow.sampler;
+    const view = shadowMap ? shadowMap.getShadowTextureView() : this.fallbackShadow.view;
+    this.shadowBg = this.ctx.bindGroups.getOrCreate('building-shadow-bg', () =>
+      this.ctx.device.createBindGroup({
+        label: 'building-shadow-bg',
+        layout: this.pbrPipeline!.getBindGroupLayout(3),
+        entries: [
+          { binding: 0, resource: sampler },
+          { binding: 1, resource: view },
+        ],
+      }),
+    );
+  }
+
+  public getMeshIndexCount(tier: LodTier = 'auto'): number {
+    const lodIndex = this.selectLodIndex(tier);
+    return this.lodMeshes[lodIndex]?.indexCount ?? this.lodMeshes[0]?.indexCount ?? 36;
+  }
+
+  public renderShadow(
+    pass: GPURenderPassEncoder,
+    shadowMap: ShadowMapSystem,
+    counters: ICounterTracker,
+    options: {
+      lodTier?: LodTier;
+      visibleCount?: number;
+      indirectDrawArgsBuffer?: GPUBuffer;
+      useIndirectIndex?: boolean;
+    } = {},
+  ): void {
+    if (this.disposed || !this.instanceBuffer || this.instanceCount === 0) return;
+    const visibleCount = Math.min(
+      this.instanceCount,
+      options.visibleCount ?? this.instanceCount,
+    );
+    if (visibleCount === 0 && !options.indirectDrawArgsBuffer) return;
+
+    const lodIndex = this.selectLodIndex(options.lodTier ?? 'lod0');
+    const mesh = this.lodMeshes[lodIndex] ?? this.lodMeshes[0];
+    shadowMap.renderInstancedMesh(
+      pass,
+      mesh,
+      this.instanceBuffer,
+      this.fallbackVisibleIndicesBuffer,
+      visibleCount,
+      counters,
+      {
+        useIndirectIndex: options.useIndirectIndex,
+        indirectDrawArgsBuffer: options.indirectDrawArgsBuffer,
+        cacheKey: 'shadow-building-inst',
+      },
+    );
+  }
+
   public uploadInstances(
     store: InstanceStore,
     counters?: ICounterTracker,
@@ -297,7 +384,7 @@ export class BuildingRenderer {
     );
     if (visibleCount === 0 && !options.indirectDrawArgsBuffer) return;
 
-    if (usePbr && this.pbrPipeline && this.pbrUniformBg && this.textureBg) {
+    if (usePbr && this.pbrPipeline && this.pbrUniformBg && this.textureBg && this.shadowBg) {
       camera.writeCameraUniforms(this.pbrUniformData, 0);
       this.pbrUniformData[20] = 0.55;
       this.pbrUniformData[21] = 0.78;
@@ -307,6 +394,11 @@ export class BuildingRenderer {
       this.pbrUniformData[25] = 1.0;
       this.pbrUniformData[26] = options.ambient ?? 0.28;
       this.pbrUniformData[27] = options.fogDensity ?? 0.00022;
+      if (this.shadowMap) {
+        this.shadowMap.writeShadowUniforms(this.pbrUniformData, 28);
+      } else {
+        this.pbrUniformData.fill(0, 28, BUILDING_UNIFORM_FLOATS);
+      }
 
       this.ctx.device.queue.writeBuffer(this.pbrUniformBuffer, 0, this.pbrUniformData);
       counters.recordBufferUpload(this.pbrUniformData.byteLength);
@@ -317,6 +409,8 @@ export class BuildingRenderer {
       pass.setBindGroup(0, this.pbrUniformBg);
       pass.setBindGroup(1, this.instanceBg);
       pass.setBindGroup(2, this.textureBg);
+      pass.setBindGroup(3, this.shadowBg);
+      counters.recordBindGroupSet();
       counters.recordBindGroupSet();
       counters.recordBindGroupSet();
       counters.recordBindGroupSet();

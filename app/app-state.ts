@@ -25,6 +25,7 @@ import type {
   DeviceReport,
   ErrorCounts,
   MetricsSnapshot,
+  QualityTier,
   ScenarioId,
   WorkloadCounts,
   WorkloadProfile,
@@ -434,6 +435,7 @@ export class AppStateStore {
       config: {
         ...cloneConfig(preset),
         primaryArchetype: this.state.config.primaryArchetype,
+        qualityTier: this.state.config.qualityTier,
         userProvidedHardwareNotes: this.state.config.userProvidedHardwareNotes,
       },
     };
@@ -672,6 +674,12 @@ export function formatStageStatusBadge(status: AssessmentStageStatus): {
     case 'incomplete':
       return { text: '未完成', badgeClass: 'badge badge-yellow' };
   }
+}
+
+export function formatQualityTierLabel(tier?: QualityTier): string {
+  return tier === 'realistic-game'
+    ? '真实游戏画质档 (LOD0 + 2048² 阴影 + 4K 贴图)'
+    : '标准基准档';
 }
 
 export function formatArchetypeName(id: CityArchetypeId): string {

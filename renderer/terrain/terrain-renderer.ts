@@ -8,6 +8,11 @@ import {
   createRegisteredBuffer,
   uploadMeshData,
 } from '../common/procedural-textures.js';
+import {
+  type FallbackShadowResources,
+  type ShadowMapSystem,
+  createFallbackShadowResources,
+} from '../common/shadow-map.js';
 import terrainWgsl from '../shaders/terrain.wgsl?raw';
 
 export interface TerrainRenderOptions {
@@ -16,7 +21,7 @@ export interface TerrainRenderOptions {
   fogDensity?: number;
 }
 
-const TERRAIN_UNIFORM_FLOATS = 24;
+const TERRAIN_UNIFORM_FLOATS = 44;
 
 function createTerrainPlaneMesh(worldSize: number): MeshData {
   const positions = new Float32Array([
@@ -57,9 +62,12 @@ export class TerrainRenderer {
   private readonly uniformBuffer: GPUBuffer;
   private readonly mesh: GpuMeshBuffers;
   private readonly worldSize: number;
+  private readonly fallbackShadow: FallbackShadowResources;
 
   private pipeline: GPURenderPipeline | null = null;
   private uniformBg: GPUBindGroup | null = null;
+  private shadowBg: GPUBindGroup | null = null;
+  private shadowMap: ShadowMapSystem | null = null;
   private disposed = false;
 
   constructor(ctx: RendererContext, worldSizeMeters = 5120) {
@@ -75,6 +83,12 @@ export class TerrainRenderer {
       GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     );
 
+    this.fallbackShadow = createFallbackShadowResources(
+      ctx.device,
+      ctx.resources,
+      this.owner,
+    );
+
     this.mesh = uploadMeshData(
       ctx.device,
       ctx.resources,
@@ -84,6 +98,25 @@ export class TerrainRenderer {
     );
 
     this.ensurePipeline();
+    this.setShadowMap(null);
+  }
+
+  public setShadowMap(shadowMap: ShadowMapSystem | null): void {
+    this.shadowMap = shadowMap;
+    if (!this.pipeline) return;
+    this.ctx.bindGroups.invalidate('terrain-shadow-bg');
+    const sampler = shadowMap ? shadowMap.getComparisonSampler() : this.fallbackShadow.sampler;
+    const view = shadowMap ? shadowMap.getShadowTextureView() : this.fallbackShadow.view;
+    this.shadowBg = this.ctx.bindGroups.getOrCreate('terrain-shadow-bg', () =>
+      this.ctx.device.createBindGroup({
+        label: 'terrain-shadow-bg',
+        layout: this.pipeline!.getBindGroupLayout(1),
+        entries: [
+          { binding: 0, resource: sampler },
+          { binding: 1, resource: view },
+        ],
+      }),
+    );
   }
 
   private ensurePipeline(): void {
@@ -136,13 +169,18 @@ export class TerrainRenderer {
     counters: ICounterTracker,
     options: TerrainRenderOptions = {},
   ): void {
-    if (this.disposed || !this.pipeline || !this.uniformBg) return;
+    if (this.disposed || !this.pipeline || !this.uniformBg || !this.shadowBg) return;
 
     camera.writeCameraUniforms(this.uniformData, 0);
     this.uniformData[20] = options.worldSizeMeters ?? this.worldSize;
     this.uniformData[21] = options.chunkSizeMeters ?? 256;
     this.uniformData[22] = options.fogDensity ?? 0.00022;
     this.uniformData[23] = 0;
+    if (this.shadowMap) {
+      this.shadowMap.writeShadowUniforms(this.uniformData, 24);
+    } else {
+      this.uniformData.fill(0, 24, TERRAIN_UNIFORM_FLOATS);
+    }
 
     this.ctx.device.queue.writeBuffer(this.uniformBuffer, 0, this.uniformData);
     counters.recordBufferUpload(this.uniformData.byteLength);
@@ -151,6 +189,8 @@ export class TerrainRenderer {
     counters.recordPipelineSwitch();
 
     pass.setBindGroup(0, this.uniformBg);
+    pass.setBindGroup(1, this.shadowBg);
+    counters.recordBindGroupSet();
     counters.recordBindGroupSet();
 
     pass.setVertexBuffer(0, this.mesh.vertexBuffer);

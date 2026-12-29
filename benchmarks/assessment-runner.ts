@@ -501,6 +501,7 @@ export class AssessmentRunner {
           warmupSeconds: config.warmupSeconds,
           durationSeconds: config.sampleSeconds,
           repeats: config.repeatCount,
+          qualityTier: config.qualityTier,
           counts: baseCounts,
         };
 
@@ -784,6 +785,7 @@ export class AssessmentRunner {
         warmupSeconds: stepWarmupSec,
         durationSeconds: stepSampleSec,
         repeats: 1,
+        qualityTier: config.qualityTier,
         counts,
       };
 
@@ -931,6 +933,7 @@ export class AssessmentRunner {
           warmupSeconds: expWarmup,
           durationSeconds: expSample,
           repeats: 1,
+          qualityTier: config.qualityTier,
           counts,
           scenarioOptions,
         },

@@ -5,6 +5,8 @@
 
 export type WorkloadProfile = 'small' | 'target' | 'extreme' | 'quick' | 'soak';
 
+export type QualityTier = 'standard' | 'realistic-game';
+
 export type ScenarioId =
   | '00-device-baseline'
   | '01-draw-submit'
@@ -34,6 +36,7 @@ export interface ScenarioRunConfig {
   warmupSeconds: number;
   durationSeconds: number;
   repeats: number;
+  qualityTier?: QualityTier;
   counts?: Partial<WorkloadCounts>;
   scenarioOptions?: Record<string, unknown>;
 }
@@ -279,6 +282,7 @@ export interface BenchmarkReportV1 {
     seed: number;
     resolution: [number, number];
     durationSeconds: number;
+    qualityTier?: QualityTier;
   };
   workload: {
     buildings: number;

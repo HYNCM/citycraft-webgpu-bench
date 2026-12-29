@@ -11,6 +11,7 @@ import {
   type CityArchetypeId,
 } from '../../benchmarks/index.js';
 import { triggerBrowserDownload } from '../../metrics/index.js';
+import type { QualityTier } from '../../data/schemas/types.js';
 import {
   escapeHtml,
   formatBytes,
@@ -314,6 +315,16 @@ export class CeilingPage {
             </select>
           </div>
         </div>
+        <div class="toggle-row" style="margin-bottom: 12px;">
+          <div>
+            <div style="font-weight:600; font-size:13px; display:flex; align-items:center; gap:8px;">
+              <span>真实游戏画质档（高面数建筑 LOD0 + 2048² 实时阴影 Pass + 4K 贴图集）</span>
+              <span class="badge ${cfg.qualityTier === 'realistic-game' ? 'badge-cyan' : ''}">${cfg.qualityTier === 'realistic-game' ? 'REALISTIC GAME' : 'STANDARD'}</span>
+            </div>
+            <div style="font-size:11.5px; color:var(--text-muted);">同步作用于最大建筑、最大植被与综合城市场景极限倍率探测，逼近真实游戏引擎顶点、阴影与 4K 贴图负载。</div>
+          </div>
+          <input id="ceil-realistic-game" data-testid="toggle-ceiling-quality-tier" type="checkbox" ${cfg.qualityTier === 'realistic-game' ? 'checked' : ''} ${running ? 'disabled' : ''} />
+        </div>
         <div class="probe-checkbox-grid">
           ${ALL_CEILING_PROBES.map((pid) => {
             const checked = cfg.probes.includes(pid);
@@ -387,6 +398,7 @@ export class CeilingPage {
             <h3 class="card-title">实测资源上限汇总</h3>
             <span class="card-subtitle">点击任意卡片可在下方查看对应的负载缩放曲线与步进明细</span>
           </div>
+          ${(report?.config.qualityTier ?? cfg.qualityTier) === 'realistic-game' ? '<span class="badge badge-cyan">真实游戏画质档</span>' : '<span class="badge">标准基准档</span>'}
         </div>
         <div class="grid-3">
           ${ALL_CEILING_PROBES.map((pid) => {
@@ -531,6 +543,13 @@ export class CeilingPage {
       const val = (e.target as HTMLSelectElement).value as CityArchetypeId;
       this.callbacks.onUpdateConfig({ archetype: val });
     });
+    this.container
+      .querySelector<HTMLInputElement>('#ceil-realistic-game')
+      ?.addEventListener('change', (e) => {
+        const checked = (e.target as HTMLInputElement).checked;
+        const qualityTier: QualityTier = checked ? 'realistic-game' : 'standard';
+        this.callbacks.onUpdateConfig({ qualityTier });
+      });
 
     this.container
       .querySelectorAll<HTMLInputElement>('[data-probe-toggle]')

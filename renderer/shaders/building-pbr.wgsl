@@ -3,6 +3,8 @@ struct BuildingUniforms {
   cameraPos: vec4<f32>,
   sunDir: vec4<f32>,
   params: vec4<f32>, // x: useIndirectIndex (>0.5), y: useTextures (>0.5), z: ambient, w: fogDensity
+  lightViewProj: mat4x4<f32>,
+  shadowParams: vec4<f32>, // x: enabled (>0.5), y: bias, z: texelSize, w: strength
 };
 
 struct InstanceData {
@@ -17,6 +19,8 @@ struct InstanceData {
 @group(2) @binding(1) var albedoTex: texture_2d<f32>;
 @group(2) @binding(2) var normalTex: texture_2d<f32>;
 @group(2) @binding(3) var rmTex: texture_2d<f32>;
+@group(3) @binding(0) var shadowSampler: sampler_comparison;
+@group(3) @binding(1) var shadowTex: texture_depth_2d;
 
 struct VsIn {
   @location(0) position: vec3<f32>,
@@ -73,6 +77,35 @@ fn vs_main(in: VsIn, @builtin(instance_index) instanceIdx: u32) -> VsOut {
   return out;
 }
 
+fn sampleShadowFactor(worldPos: vec3<f32>) -> f32 {
+  if (frame.shadowParams.x <= 0.5) {
+    return 1.0;
+  }
+  let lightClip = frame.lightViewProj * vec4<f32>(worldPos, 1.0);
+  if (lightClip.w <= 0.0001) {
+    return 1.0;
+  }
+  let ndc = lightClip.xyz / lightClip.w;
+  let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+  let depth = ndc.z;
+  let inBounds =
+    uv.x >= 0.0 && uv.x <= 1.0 &&
+    uv.y >= 0.0 && uv.y <= 1.0 &&
+    depth >= 0.0 && depth <= 1.0;
+  let bias = frame.shadowParams.y;
+  let texel = frame.shadowParams.z;
+  var sum = 0.0;
+  for (var dy = -1; dy <= 1; dy++) {
+    for (var dx = -1; dx <= 1; dx++) {
+      let offset = vec2<f32>(f32(dx), f32(dy)) * texel;
+      sum += textureSampleCompareLevel(shadowTex, shadowSampler, uv + offset, depth - bias);
+    }
+  }
+  let pcf = sum / 9.0;
+  let shadowed = mix(1.0 - frame.shadowParams.w, 1.0, pcf);
+  return select(1.0, shadowed, inBounds);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let texAlbedo = textureSample(albedoTex, texSampler, in.uv).rgb;
@@ -94,8 +127,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let shininess = mix(96.0, 8.0, roughness);
   let spec = pow(ndoth, shininess) * mix(0.04, 0.65, metallic);
 
+  let shadowFactor = sampleShadowFactor(in.worldPos);
   let ambient = frame.params.z;
-  let lit = baseColor * (ambient + (1.0 - ambient) * ndotl) + vec3<f32>(spec);
+  let lit = baseColor * (ambient + (1.0 - ambient) * ndotl * shadowFactor) + vec3<f32>(spec * shadowFactor);
 
   let dist = distance(frame.cameraPos.xyz, in.worldPos);
   let fog = 1.0 - exp(-dist * frame.params.w);

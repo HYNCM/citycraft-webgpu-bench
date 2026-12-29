@@ -9,6 +9,7 @@ import type {
   ErrorCounts,
   MemoryBudgetLevel,
   MetricsSnapshot,
+  QualityTier,
   ScenarioId,
   ScenarioRunConfig,
   WorkloadCounts,
@@ -33,6 +34,7 @@ export type CeilingStatus =
 
 export interface CeilingProbeConfig {
   targetFps: 30 | 60;
+  qualityTier: QualityTier;
   criterion: CeilingCriterion;
   archetype: CityArchetypeId;
   resolution: [number, number];
@@ -167,6 +169,7 @@ export const ALL_CEILING_PROBES: readonly CeilingProbeId[] = [
 
 export const DEFAULT_CEILING_CONFIG: CeilingProbeConfig = {
   targetFps: 30,
+  qualityTier: 'standard',
   criterion: 'auto-gpu-or-frame',
   archetype: 'balanced',
   resolution: [1920, 1080],
@@ -297,6 +300,7 @@ function buildProbeSpec(
     durationSeconds: config.sampleSeconds,
     repeats: 1,
     profile: 'quick' as const,
+    qualityTier: config.qualityTier,
   };
 
   switch (probeId) {
@@ -463,6 +467,9 @@ export function loadLatestCeilingReport(): ResourceCeilingReport | null {
       parsed.isRealMeasurement === true &&
       Array.isArray(parsed.results)
     ) {
+      if (parsed.config && !parsed.config.qualityTier) {
+        parsed.config.qualityTier = 'standard';
+      }
       return parsed as ResourceCeilingReport;
     }
     return null;

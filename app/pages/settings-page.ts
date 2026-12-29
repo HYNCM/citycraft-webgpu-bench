@@ -7,6 +7,7 @@ import type {
   CityArchetypeId,
   TestModePreset,
 } from '../../benchmarks/assessment-types.js';
+import type { QualityTier } from '../../data/schemas/types.js';
 
 export interface SettingsPageCallbacks {
   onSelectMode: (mode: TestModePreset) => void;
@@ -166,6 +167,17 @@ export class SettingsPage {
 
             <div class="toggle-row">
               <div>
+                <div style="font-weight:600; font-size:13px; display:flex; align-items:center; gap:8px;">
+                  <span>真实游戏画质档（高面数建筑 LOD0 + 2048² 实时阴影 Pass + 4K 贴图集）</span>
+                  <span class="badge ${cfg.qualityTier === 'realistic-game' ? 'badge-cyan' : ''}">${cfg.qualityTier === 'realistic-game' ? 'REALISTIC GAME' : 'STANDARD'}</span>
+                </div>
+                <div style="font-size:11.5px; color:var(--text-muted);">开启后启用高模建筑 LOD0 (~550 tris/栋)、2048² PCF 实时阴影 Pass 与 4K PBR 贴图集 (~212 MB)，充分压测高端 GPU。</div>
+              </div>
+              <input id="cfg-realistic-game" data-testid="toggle-quality-tier" type="checkbox" ${cfg.qualityTier === 'realistic-game' ? 'checked' : ''} />
+            </div>
+
+            <div class="toggle-row">
+              <div>
                 <div style="font-weight:600; font-size:13px;">附加 60 FPS 独立容量搜索</div>
                 <div style="font-size:11.5px; color:var(--text-muted);">开启后在 30 FPS 评估之外额外执行 60 FPS 容量搜索</div>
               </div>
@@ -202,6 +214,14 @@ export class SettingsPage {
       ?.addEventListener('change', (e) => {
         const mode = (e.target as HTMLSelectElement).value as TestModePreset;
         this.callbacks.onSelectMode(mode);
+      });
+
+    this.container
+      .querySelector<HTMLInputElement>('#cfg-realistic-game')
+      ?.addEventListener('change', (e) => {
+        const checked = (e.target as HTMLInputElement).checked;
+        const qualityTier: QualityTier = checked ? 'realistic-game' : 'standard';
+        this.callbacks.onSaveConfig({ qualityTier });
       });
 
     this.container
@@ -243,12 +263,17 @@ export class SettingsPage {
         const include60FpsSearch = Boolean(
           this.container.querySelector<HTMLInputElement>('#cfg-include-60')?.checked,
         );
+        const realisticGame = Boolean(
+          this.container.querySelector<HTMLInputElement>('#cfg-realistic-game')?.checked,
+        );
+        const qualityTier: QualityTier = realisticGame ? 'realistic-game' : 'standard';
         const notesRaw =
           this.container.querySelector<HTMLInputElement>('#cfg-notes')?.value.trim() ?? '';
 
         this.callbacks.onSaveConfig({
           mode,
           targetFps,
+          qualityTier,
           resolution: [w || 1920, h || 1080],
           safetyMarginPct: Math.max(0, Math.min(50, safetyMarginPct || 0)),
           soakDurationSeconds: soakVal > 0 ? soakVal : undefined,

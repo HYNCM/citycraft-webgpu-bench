@@ -202,7 +202,7 @@ async function bootstrap(): Promise<void> {
     gpuContext.resize(config.resolution[0], config.resolution[1]);
     store.resetRunState();
     goToPage('runner');
-    store.addLog('info', `启动 11 阶段自动化评估 (${config.mode} · ${config.primaryArchetype} · ${config.resolution[0]}x${config.resolution[1]})`);
+    store.addLog('info', `启动 11 阶段自动化评估 (${config.mode} · ${config.primaryArchetype} · ${config.resolution[0]}x${config.resolution[1]} · ${config.qualityTier})`);
 
     let lastMetricsUiMs = 0;
 
@@ -300,7 +300,7 @@ async function bootstrap(): Promise<void> {
     goToPage('ceiling');
     store.addCeilingLog(
       'info',
-      `启动资源上限探测 (${cfg.probes.length} 项 · 目标 ${cfg.targetFps} FPS · ${cfg.criterion})`,
+      `启动资源上限探测 (${cfg.probes.length} 项 · 目标 ${cfg.targetFps} FPS · ${cfg.criterion} · ${cfg.qualityTier})`,
     );
 
     let lastMetricsUiMs = 0;

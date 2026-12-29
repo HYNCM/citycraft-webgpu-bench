@@ -465,6 +465,142 @@ export function createBuildingArchetypes(): MeshData[] {
 }
 
 /**
+ * Generates a high-detail LOD0 building mesh (~550 triangles) with stepped podium,
+ * lobby canopy, corner pilasters, vertical facade mullion fins, horizontal spandrel bands,
+ * upper setback tier, rooftop parapet, mechanical penthouse, HVAC units, water tank, and twin spires.
+ */
+export function createHighPolyBuildingLod0Mesh(variant = 0): MeshData {
+  const b = new MeshBuilder();
+  const vOffset = (variant % 3) * 0.08;
+  const podiumW = 1.24 + vOffset;
+  const podiumD = 1.24 + vOffset;
+  const podiumH = 0.42;
+
+  // Stepped podium + lobby canopy + 4 corner columns
+  b.addBox(0, podiumH * 0.5, 0, podiumW, podiumH, podiumD);
+  b.addBox(0, 0.24, podiumD * 0.5 + 0.08, podiumW * 0.46, 0.06, 0.16);
+  const colOffX = podiumW * 0.45;
+  const colOffZ = podiumD * 0.45;
+  b.addBox(-colOffX, podiumH * 0.5, colOffZ, 0.1, podiumH, 0.1);
+  b.addBox(colOffX, podiumH * 0.5, colOffZ, 0.1, podiumH, 0.1);
+  b.addBox(-colOffX, podiumH * 0.5, -colOffZ, 0.1, podiumH, 0.1);
+  b.addBox(colOffX, podiumH * 0.5, -colOffZ, 0.1, podiumH, 0.1);
+
+  // Main tower core
+  const towerW = 1.0 + vOffset * 0.6;
+  const towerD = 1.0 + vOffset * 0.6;
+  const towerH = 2.2 + (variant % 4) * 0.22;
+  const towerBaseY = podiumH;
+  const towerCenterY = towerBaseY + towerH * 0.5;
+  b.addBox(0, towerCenterY, 0, towerW, towerH, towerD);
+
+  // 4 corner pilasters
+  const pOffX = towerW * 0.5;
+  const pOffZ = towerD * 0.5;
+  b.addBox(-pOffX, towerCenterY, pOffZ, 0.09, towerH, 0.09);
+  b.addBox(pOffX, towerCenterY, pOffZ, 0.09, towerH, 0.09);
+  b.addBox(-pOffX, towerCenterY, -pOffZ, 0.09, towerH, 0.09);
+  b.addBox(pOffX, towerCenterY, -pOffZ, 0.09, towerH, 0.09);
+
+  // 4 vertical facade mullion fins per side (16 boxes)
+  const finOffsets = [-0.3, -0.1, 0.1, 0.3];
+  for (let i = 0; i < finOffsets.length; i++) {
+    const f = finOffsets[i]!;
+    b.addBox(f * towerW, towerCenterY, pOffZ + 0.018, 0.036, towerH * 0.96, 0.036);
+    b.addBox(f * towerW, towerCenterY, -pOffZ - 0.018, 0.036, towerH * 0.96, 0.036);
+    b.addBox(pOffX + 0.018, towerCenterY, f * towerD, 0.036, towerH * 0.96, 0.036);
+    b.addBox(-pOffX - 0.018, towerCenterY, f * towerD, 0.036, towerH * 0.96, 0.036);
+  }
+
+  // 5 horizontal floor-slab spandrel bands
+  for (let s = 1; s <= 5; s++) {
+    const sy = towerBaseY + (towerH * s) / 6;
+    b.addBox(0, sy, 0, towerW + 0.05, 0.05, towerD + 0.05);
+  }
+
+  // Upper setback tier
+  const setbackBaseY = towerBaseY + towerH;
+  const setbackW = towerW * 0.78;
+  const setbackD = towerD * 0.78;
+  const setbackH = 0.65;
+  b.addBox(0, setbackBaseY + setbackH * 0.5, 0, setbackW, setbackH, setbackD);
+
+  // 4 rooftop parapet walls
+  const roofY = setbackBaseY + setbackH;
+  const paraH = 0.09;
+  b.addBox(0, roofY + paraH * 0.5, setbackD * 0.48, setbackW, paraH, 0.05);
+  b.addBox(0, roofY + paraH * 0.5, -setbackD * 0.48, setbackW, paraH, 0.05);
+  b.addBox(setbackW * 0.48, roofY + paraH * 0.5, 0, 0.05, paraH, setbackD);
+  b.addBox(-setbackW * 0.48, roofY + paraH * 0.5, 0, 0.05, paraH, setbackD);
+
+  // Mechanical penthouse + 2 HVAC units + cylindrical water tank + twin antenna spires
+  const pentH = 0.28;
+  b.addBox(-0.08, roofY + pentH * 0.5, 0, setbackW * 0.46, pentH, setbackD * 0.46);
+  b.addBox(0.18, roofY + 0.09, -0.14, 0.16, 0.18, 0.14);
+  b.addBox(0.18, roofY + 0.08, 0.14, 0.14, 0.16, 0.14);
+  b.addConeOrCylinder(-0.22, roofY, 0.2, 0.1, 0.1, 0.22, 12);
+  b.addBox(-0.14, roofY + pentH + 0.24, -0.06, 0.025, 0.48, 0.025);
+  b.addBox(-0.02, roofY + pentH + 0.18, 0.06, 0.02, 0.36, 0.02);
+
+  return b.build();
+}
+
+/**
+ * Generates [LOD0, LOD1, LOD2] meshes for realistic-game building rendering.
+ */
+export function createHighPolyBuildingLodMeshes(): [MeshData, MeshData, MeshData] {
+  const lod0 = createHighPolyBuildingLod0Mesh(0);
+
+  // LOD1: medium-detail stepped tower (~84 tris)
+  const b1 = new MeshBuilder();
+  b1.addBox(0, 0.21, 0, 1.24, 0.42, 1.24);
+  b1.addBox(0, 1.52, 0, 1.0, 2.2, 1.0);
+  b1.addBox(0, 1.15, 0, 1.06, 0.06, 1.06);
+  b1.addBox(0, 1.9, 0, 1.06, 0.06, 1.06);
+  b1.addBox(0, 2.94, 0, 0.78, 0.65, 0.78);
+  b1.addBox(0, 3.4, 0, 0.38, 0.28, 0.38);
+  b1.addBox(0, 3.74, 0, 0.03, 0.4, 0.03);
+  const lod1 = b1.build();
+
+  // LOD2: simplified tower + penthouse (24 tris)
+  const b2 = new MeshBuilder();
+  b2.addBox(0, 1.6, 0, 1.05, 3.2, 1.05);
+  b2.addBox(0, 3.35, 0, 0.45, 0.3, 0.45);
+  const lod2 = b2.build();
+
+  return [lod0, lod1, lod2];
+}
+
+/**
+ * Generates [LOD0, LOD1, LOD2] high-detail tree meshes for realistic-game tier.
+ */
+export function createHighPolyTreeLodMeshes(): [MeshData, MeshData, MeshData] {
+  // LOD0: 12-segment trunk + 3 stacked 12-segment canopy tiers + side bough (~220+ tris)
+  const b0 = new MeshBuilder();
+  b0.addConeOrCylinder(0, 0, 0, 0.22, 0.14, 1.65, 12);
+  b0.addConeOrCylinder(0, 1.35, 0, 1.35, 1.05, 1.05, 12);
+  b0.addConeOrCylinder(0, 2.2, 0, 1.15, 0.65, 1.0, 12);
+  b0.addConeOrCylinder(0, 3.0, 0, 0.75, 0.12, 0.9, 12);
+  b0.addConeOrCylinder(0.45, 1.6, 0.25, 0.7, 0.2, 0.75, 10);
+  const lod0 = b0.build();
+
+  // LOD1: 7-segment 2-tier tree
+  const b1 = new MeshBuilder();
+  b1.addConeOrCylinder(0, 0, 0, 0.2, 0.12, 1.5, 7);
+  b1.addConeOrCylinder(0, 1.3, 0, 1.25, 0.7, 1.3, 7);
+  b1.addConeOrCylinder(0, 2.4, 0, 0.85, 0.1, 1.1, 7);
+  const lod1 = b1.build();
+
+  // LOD2: cross-quad billboard (4 tris)
+  const b2 = new MeshBuilder();
+  b2.addCrossQuadPlane(0, 0, 0, 2.6, 4.2, 0);
+  b2.addCrossQuadPlane(0, 0, 0, 2.6, 4.2, Math.PI * 0.5);
+  const lod2 = b2.build();
+
+  return [lod0, lod1, lod2];
+}
+
+/**
  * Generate a procedural tree mesh for a given species (0..3) and LOD (0=near, 1=mid, 2=far).
  */
 export function createTreeMesh(speciesIndex: number, lod: 0 | 1 | 2): MeshData {

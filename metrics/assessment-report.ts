@@ -698,7 +698,8 @@ export function buildAssessmentHtmlReport(
           <div class="subtitle">
             GPU: <strong>${escapeHtml(gpuLabel)}</strong> · ${escapeHtml(report.deviceReport.platform)} ·
             ${escapeHtml(report.deviceReport.browser)} ${escapeHtml(report.deviceReport.browserVersion)} ·
-            Profile: <code>${escapeHtml(report.testProfile)}</code> · Target: <strong>${report.config.targetFps} FPS</strong>
+            Profile: <code>${escapeHtml(report.testProfile)}</code> · Target: <strong>${report.config.targetFps} FPS</strong> ·
+            Quality: <strong>${report.config.qualityTier === 'realistic-game' ? '真实游戏画质档 (LOD0 + 2048² Shadow + 4K Atlas)' : '标准基准档'}</strong>
           </div>
         </div>
         <div>
