@@ -623,6 +623,15 @@ export class AssessmentRunner {
             : searchSteps.some((s) => s.passed)
               ? 'passed'
               : 'warn';
+        if (
+          stage10.status === 'passed' &&
+          searchResult.verifiedScale !== null &&
+          stage10.reasons.length === 0
+        ) {
+          stage10.reasons.push(
+            `Verified ${searchResult.verifiedScale.toFixed(2)}x full-res candidate`,
+          );
+        }
         callbacks.onStageComplete?.(stage10, 10, ASSESSMENT_STAGES.length);
       }
 
@@ -736,7 +745,7 @@ export class AssessmentRunner {
     onMemoryObservation: (bytes: number, level: MemoryBudgetLevel) => void;
     onThrottleFrame: () => void;
     onDeviceLost: () => void;
-  }): Promise<{ lastReport: BenchmarkReportV1 | null }> {
+  }): Promise<{ lastReport: BenchmarkReportV1 | null; verifiedScale: number | null }> {
     const { config, searchSteps, experiments, callbacks } = params;
     const archetypeId = config.primaryArchetype;
     const targetFps = 30;
@@ -751,6 +760,8 @@ export class AssessmentRunner {
 
     let stepIndex = 0;
     let lastReport: BenchmarkReportV1 | null = null;
+    let bestPassingReport: BenchmarkReportV1 | null = null;
+    let bestVerifiedReport: BenchmarkReportV1 | null = null;
     let bestPassingScale: number | null = null;
     let firstFailingScale: number | null = null;
 
@@ -838,6 +849,13 @@ export class AssessmentRunner {
       };
       searchSteps.push(step);
       callbacks.onSearchStep?.(step);
+      if (passed) {
+        if (phase === 'verify-1' || phase === 'verify-2') {
+          bestVerifiedReport = rep;
+        } else {
+          bestPassingReport = rep;
+        }
+      }
       return step;
     };
 
@@ -879,7 +897,10 @@ export class AssessmentRunner {
       await this.runBottleneckExperiments(config, experiments, params);
     }
 
-    return { lastReport };
+    return {
+      lastReport: bestVerifiedReport ?? bestPassingReport ?? lastReport,
+      verifiedScale: bestPassingScale,
+    };
   }
 
   private async runBottleneckExperiments(
@@ -948,7 +969,7 @@ export class AssessmentRunner {
             100
           : 0;
       const cpuDeltaPct =
-        drawBase.metrics.cpuMainP95Ms >= 1.5
+        drawBase.metrics.cpuMainP95Ms >= 4.0
           ? ((drawBatched.metrics.cpuMainP95Ms - drawBase.metrics.cpuMainP95Ms) /
               drawBase.metrics.cpuMainP95Ms) *
             100
@@ -992,7 +1013,7 @@ export class AssessmentRunner {
         const baseGpu = fullResRep.metrics.gpuFrameP95Ms;
         const expGpu = halfResRep.metrics.gpuFrameP95Ms;
         const gpuDeltaPct =
-          baseGpu !== null && expGpu !== null && baseGpu >= 1.5
+          baseGpu !== null && expGpu !== null && baseGpu >= 8.0
             ? ((expGpu - baseGpu) / baseGpu) * 100
             : 0;
         experiments.push({

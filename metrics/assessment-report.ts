@@ -470,7 +470,7 @@ export function buildAssessmentHtmlReport(
   const fpsChartSvg = buildBarChartSvg(
     '场景平均帧率 · Scenario Avg FPS',
     scenarioStages.map((s) => ({
-      label: s.scenarioId ?? s.id,
+      label: s.id,
       value: s.fpsAvg ?? 0,
       color: (s.fpsAvg ?? 0) >= report.config.targetFps ? '#42d7e8' : '#f3c969',
     })),
@@ -485,7 +485,7 @@ export function buildAssessmentHtmlReport(
   const p95ChartSvg = buildBarChartSvg(
     '帧时间 P95 · Frame Time P95',
     scenarioStages.map((s) => ({
-      label: s.scenarioId ?? s.id,
+      label: s.id,
       value: s.frameTimeP95Ms ?? 0,
       color: (s.frameTimeP95Ms ?? 0) <= 1000 / report.config.targetFps ? '#5d9cff' : '#ff727c',
     })),

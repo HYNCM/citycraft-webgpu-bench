@@ -432,6 +432,13 @@ export function analyzeBottlenecks(
       '如受限于 VSync 60Hz，可在高负载容量搜索档位观察 P95 拐点。',
     ];
 
+    let lowLoadResSensitivity: {
+      baseGpuMs: number;
+      expGpuMs: number;
+      changePct: number;
+      expId: string;
+    } | null = null;
+
     if (timestampQueryAvailable) {
       const gpuStages = measuredStages
         .filter((s) => s.gpuFrameP95Ms !== null && s.gpuFrameP95Ms > 0)
@@ -467,6 +474,18 @@ export function analyzeBottlenecks(
         evidence.push(
           `分辨率缩放对照 GPU P95：${resExp.baselineGpuFrameP95Ms.toFixed(2)} ms → ${resExp.experimentGpuFrameP95Ms.toFixed(2)} ms（变化 ${sign}${gpuChangePct.toFixed(1)}%）`,
         );
+        if (
+          resExp.baselineGpuFrameP95Ms >= 1.5 &&
+          resExp.baselineGpuFrameP95Ms < 8.0 &&
+          gpuChangePct <= -15
+        ) {
+          lowLoadResSensitivity = {
+            baseGpuMs: resExp.baselineGpuFrameP95Ms,
+            expGpuMs: resExp.experimentGpuFrameP95Ms,
+            changePct: gpuChangePct,
+            expId: resExp.id,
+          };
+        }
       }
     }
 
@@ -489,6 +508,26 @@ export function analyzeBottlenecks(
         recommendations,
       },
     ];
+
+    if (lowLoadResSensitivity) {
+      items.push({
+        category: 'gpu-fragment-overdraw',
+        severity: 'minor',
+        confidence: 'low',
+        summary:
+          '低负载像素敏感度观察：当前 GPU 耗时远低于帧预算（未构成瓶颈），但降低分辨率可进一步缩短片元着色时间。',
+        evidence: [
+          `对照实验「渲染分辨率缩放对照实验」降低分辨率后 GPU P95 从 ${lowLoadResSensitivity.baseGpuMs.toFixed(2)} ms 降至 ${lowLoadResSensitivity.expGpuMs.toFixed(2)} ms（变化 ${lowLoadResSensitivity.changePct.toFixed(1)}%）`,
+        ],
+        counterEvidence: [
+          `基线 GPU P95 仅 ${lowLoadResSensitivity.baseGpuMs.toFixed(2)} ms（< 8.0 ms 门槛），当前帧率受 VSync / 预算余量覆盖，尚未构成实际性能瓶颈`,
+        ],
+        experimentIds: [lowLoadResSensitivity.expId],
+        recommendations: [
+          '仅在更高分辨率（2K/4K）或中低端 GPU 上出现帧率压力时，再考虑启用动态 renderScale 或收紧植被 Alpha-Cutout LOD。',
+        ],
+      });
+    }
 
     if (tailSpikeStages.length > 0) {
       recommendations.push(

@@ -586,4 +586,149 @@ describe('AssessmentRunner state machine, preflight, stop & capacity search', ()
     expect(diag.confidence).toBe('medium');
     expect(diag.items[0]?.evidence.some((e) => e.includes('GPU P95=12.50 ms'))).toBe(true);
   });
+
+  it('downgrades low-load (<8ms) resolution sensitivity to minor observation instead of primary bottleneck', () => {
+    const diag = analyzeBottlenecks({
+      stages: [
+        {
+          index: 9,
+          id: '08-integrated-city',
+          title: 'Integrated City',
+          status: 'passed',
+          durationMs: 14000,
+          fpsAvg: 120,
+          frameTimeP50Ms: 8.3,
+          frameTimeP95Ms: 9.0,
+          frameTimeP99Ms: 9.3,
+          cpuMainP95Ms: 0.6,
+          gpuFrameP95Ms: 2.95,
+          gpuTimingAvailable: true,
+          drawCalls: 407,
+          triangles: 350585,
+          estimatedGpuBytes: 15.7 * 1024 * 1024,
+          errors: { deviceLost: 0, validationErrors: 0, shaderErrors: 0, allocationErrors: 0 },
+          reasons: ['OK'],
+          startedAt: null,
+          finishedAt: null,
+          report: null,
+        },
+      ],
+      searchSteps: [],
+      experiments: [
+        {
+          id: 'exp-resolution-scale',
+          name: '渲染分辨率缩放对照实验',
+          scenarioId: '08-integrated-city',
+          hypothesis: '降低渲染分辨率可显著改善片元着色/Overdraw 瓶颈',
+          variableChanged: 'resolution',
+          baselineValue: '1920x1080',
+          experimentValue: '960x540',
+          baselineFpsAvg: 120,
+          experimentFpsAvg: 120,
+          baselineFrameTimeP95Ms: 9.0,
+          experimentFrameTimeP95Ms: 8.9,
+          baselineCpuMainP95Ms: 0.6,
+          experimentCpuMainP95Ms: 0.6,
+          baselineGpuFrameP95Ms: 2.23,
+          experimentGpuFrameP95Ms: 1.77,
+          deltaFrameTimeP95Pct: -1.1,
+          supportsHypothesis: false,
+        },
+      ],
+      timestampQueryAvailable: true,
+      peakGpuBytes: 21.3 * 1024 * 1024,
+      memoryBudgetLevel: 'ok',
+    });
+
+    expect(diag.primaryBottleneck).toBe('unknown');
+    expect(diag.confidence).toBe('low');
+    const minorItem = diag.items.find(
+      (i) => i.category === 'gpu-fragment-overdraw' && i.severity === 'minor',
+    );
+    expect(minorItem).toBeDefined();
+    expect(minorItem?.confidence).toBe('low');
+    expect(minorItem?.counterEvidence.some((c) => c.includes('< 8.0 ms'))).toBe(true);
+  });
+
+  it('reports high-confidence gpu-fragment-overdraw when high-load (>=8ms) resolution experiment supports hypothesis', () => {
+    const diag = analyzeBottlenecks({
+      stages: [
+        {
+          index: 9,
+          id: '08-integrated-city',
+          title: 'Integrated City',
+          status: 'passed',
+          durationMs: 14000,
+          fpsAvg: 42,
+          frameTimeP50Ms: 22.0,
+          frameTimeP95Ms: 26.5,
+          frameTimeP99Ms: 28.0,
+          cpuMainP95Ms: 0.9,
+          gpuFrameP95Ms: 14.5,
+          gpuTimingAvailable: true,
+          drawCalls: 407,
+          triangles: 350585,
+          estimatedGpuBytes: 15.7 * 1024 * 1024,
+          errors: { deviceLost: 0, validationErrors: 0, shaderErrors: 0, allocationErrors: 0 },
+          reasons: ['OK'],
+          startedAt: null,
+          finishedAt: null,
+          report: null,
+        },
+      ],
+      searchSteps: [],
+      experiments: [
+        {
+          id: 'exp-resolution-scale',
+          name: '渲染分辨率缩放对照实验',
+          scenarioId: '08-integrated-city',
+          hypothesis: '降低渲染分辨率可显著改善片元着色/Overdraw 瓶颈',
+          variableChanged: 'resolution',
+          baselineValue: '1920x1080',
+          experimentValue: '960x540',
+          baselineFpsAvg: 42,
+          experimentFpsAvg: 58,
+          baselineFrameTimeP95Ms: 26.5,
+          experimentFrameTimeP95Ms: 18.0,
+          baselineCpuMainP95Ms: 0.9,
+          experimentCpuMainP95Ms: 0.9,
+          baselineGpuFrameP95Ms: 12.5,
+          experimentGpuFrameP95Ms: 8.5,
+          deltaFrameTimeP95Pct: -32.0,
+          supportsHypothesis: true,
+        },
+      ],
+      timestampQueryAvailable: true,
+      peakGpuBytes: 21.3 * 1024 * 1024,
+      memoryBudgetLevel: 'ok',
+    });
+
+    expect(diag.primaryBottleneck).toBe('gpu-fragment-overdraw');
+    expect(diag.confidence).toBe('high');
+  });
+
+  it('keeps Stage 10 summary on full-res verified candidate metrics instead of half-res experiment metrics', async () => {
+    const gpu = makeMockGpuContext({ webgpuAvailable: true, timestampQuerySupported: true });
+    const deps = makeMockDeps(gpu);
+
+    const fakeRunner = makeFakeBenchmarkRunner(async (cfg) => {
+      const isHalfRes = cfg.resolution[0] < 1000;
+      const rep = makeFakeReport(cfg, {
+        fpsAvg: 120,
+        frameTimeP95Ms: 9.0,
+        gpuFrameP95Ms: isHalfRes ? 1.77 : 2.95,
+      });
+      return { reports: [rep], repeats: [], aborted: false };
+    });
+
+    const runner = new AssessmentRunner(deps, fakeRunner);
+    const report = await runner.start({
+      ...DEFAULT_ASSESSMENT_CONFIGS.quick,
+      cooldownMs: 0,
+    });
+
+    const stage10 = report.stages.find((s) => s.id === 'capacity-search-verify');
+    expect(stage10).toBeDefined();
+    expect(stage10?.gpuFrameP95Ms).toBeCloseTo(2.95, 2);
+  });
 });
