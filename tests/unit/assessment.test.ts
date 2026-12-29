@@ -497,4 +497,93 @@ describe('AssessmentRunner state machine, preflight, stop & capacity search', ()
     expect(report.capacityAssessment.capacityStatus).toBe('invalid');
     expect(report.stages.some((s) => s.status === 'skipped')).toBe(true);
   });
+
+  it('surfaces GPU P95 top-cost breakdown and minor P99 tail spike under VSync 60Hz', () => {
+    const mkStage = (
+      id: AssessmentStageRecord['id'],
+      p95: number,
+      p99: number,
+      gpuP95: number,
+    ): AssessmentStageRecord => ({
+      index: 1,
+      id,
+      title: id,
+      status: 'passed',
+      durationMs: 14000,
+      fpsAvg: 60,
+      frameTimeP50Ms: 16.7,
+      frameTimeP95Ms: p95,
+      frameTimeP99Ms: p99,
+      cpuMainP95Ms: 0.3,
+      gpuFrameP95Ms: gpuP95,
+      gpuTimingAvailable: true,
+      drawCalls: 1,
+      triangles: 360000,
+      estimatedGpuBytes: 10 * 1024 * 1024,
+      errors: { deviceLost: 0, validationErrors: 0, shaderErrors: 0, allocationErrors: 0 },
+      reasons: ['OK'],
+      startedAt: null,
+      finishedAt: null,
+      report: null,
+    });
+
+    const diag = analyzeBottlenecks({
+      stages: [
+        mkStage('02-building-density', 17.0, 17.1, 5.11),
+        mkStage('03-vegetation-density', 17.0, 17.1, 3.34),
+        mkStage('04-road-network', 17.0, 19.5, 0.85),
+        mkStage('08-integrated-city', 17.0, 18.0, 3.47),
+      ],
+      searchSteps: [],
+      experiments: [],
+      timestampQueryAvailable: true,
+      peakGpuBytes: 21 * 1024 * 1024,
+      memoryBudgetLevel: 'ok',
+    });
+
+    expect(diag.primaryBottleneck).toBe('unknown');
+    expect(diag.items[0]?.evidence.some((e) => e.includes('5.11 ms'))).toBe(true);
+    expect(diag.items[0]?.evidence.some((e) => e.includes('GPU 耗时前三阶段'))).toBe(true);
+    expect(diag.items.some((i) => i.category === 'chunk-streaming' && i.severity === 'minor')).toBe(
+      true,
+    );
+  });
+
+  it('detects gpu-vertex-geometry directly from GPU P95 >= 10ms when timestamp-query is available', () => {
+    const diag = analyzeBottlenecks({
+      stages: [
+        {
+          index: 3,
+          id: '02-building-density',
+          title: 'Building Density',
+          status: 'passed',
+          durationMs: 10000,
+          fpsAvg: 60,
+          frameTimeP50Ms: 16.6,
+          frameTimeP95Ms: 17.0,
+          frameTimeP99Ms: 17.2,
+          cpuMainP95Ms: 0.4,
+          gpuFrameP95Ms: 12.5,
+          gpuTimingAvailable: true,
+          drawCalls: 1,
+          triangles: 360000,
+          estimatedGpuBytes: 64 * 1024 * 1024,
+          errors: { deviceLost: 0, validationErrors: 0, shaderErrors: 0, allocationErrors: 0 },
+          reasons: ['OK'],
+          startedAt: null,
+          finishedAt: null,
+          report: null,
+        },
+      ],
+      searchSteps: [],
+      experiments: [],
+      timestampQueryAvailable: true,
+      peakGpuBytes: 64 * 1024 * 1024,
+      memoryBudgetLevel: 'ok',
+    });
+
+    expect(diag.primaryBottleneck).toBe('gpu-vertex-geometry');
+    expect(diag.confidence).toBe('medium');
+    expect(diag.items[0]?.evidence.some((e) => e.includes('GPU P95=12.50 ms'))).toBe(true);
+  });
 });

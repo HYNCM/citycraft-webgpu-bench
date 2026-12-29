@@ -947,6 +947,12 @@ export class AssessmentRunner {
               drawBase.metrics.frameTimeP95Ms) *
             100
           : 0;
+      const cpuDeltaPct =
+        drawBase.metrics.cpuMainP95Ms >= 1.5
+          ? ((drawBatched.metrics.cpuMainP95Ms - drawBase.metrics.cpuMainP95Ms) /
+              drawBase.metrics.cpuMainP95Ms) *
+            100
+          : 0;
       experiments.push({
         id: 'exp-draw-batching',
         name: 'Draw 合批对照实验',
@@ -964,7 +970,7 @@ export class AssessmentRunner {
         baselineGpuFrameP95Ms: drawBase.metrics.gpuFrameP95Ms,
         experimentGpuFrameP95Ms: drawBatched.metrics.gpuFrameP95Ms,
         deltaFrameTimeP95Pct: deltaPct,
-        supportsHypothesis: deltaPct <= -12,
+        supportsHypothesis: deltaPct <= -12 || cpuDeltaPct <= -20,
       });
     }
 
@@ -983,6 +989,12 @@ export class AssessmentRunner {
                 fullResRep.metrics.frameTimeP95Ms) *
               100
             : 0;
+        const baseGpu = fullResRep.metrics.gpuFrameP95Ms;
+        const expGpu = halfResRep.metrics.gpuFrameP95Ms;
+        const gpuDeltaPct =
+          baseGpu !== null && expGpu !== null && baseGpu >= 1.5
+            ? ((expGpu - baseGpu) / baseGpu) * 100
+            : 0;
         experiments.push({
           id: 'exp-resolution-scale',
           name: '渲染分辨率缩放对照实验',
@@ -997,10 +1009,10 @@ export class AssessmentRunner {
           experimentFrameTimeP95Ms: halfResRep.metrics.frameTimeP95Ms,
           baselineCpuMainP95Ms: fullResRep.metrics.cpuMainP95Ms,
           experimentCpuMainP95Ms: halfResRep.metrics.cpuMainP95Ms,
-          baselineGpuFrameP95Ms: fullResRep.metrics.gpuFrameP95Ms,
-          experimentGpuFrameP95Ms: halfResRep.metrics.gpuFrameP95Ms,
+          baselineGpuFrameP95Ms: baseGpu,
+          experimentGpuFrameP95Ms: expGpu,
           deltaFrameTimeP95Pct: deltaPct,
-          supportsHypothesis: deltaPct <= -15,
+          supportsHypothesis: deltaPct <= -15 || gpuDeltaPct <= -20,
         });
       }
     }

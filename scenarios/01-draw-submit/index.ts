@@ -372,9 +372,9 @@ export class DrawSubmitScenario implements BenchmarkScenario {
 
       pass.drawIndexed(this.mesh.indexCount, this.instanceCount, 0, 0, 0);
       ctx.counters.recordDraw(
-        this.mesh.triangleCount * this.instanceCount,
+        this.mesh.triangleCount,
         this.instanceCount,
-        this.mesh.vertexCount * this.instanceCount,
+        this.mesh.vertexCount,
       );
     } else {
       const basePerDraw = Math.floor(this.instanceCount / effectiveDraws);
@@ -411,9 +411,9 @@ export class DrawSubmitScenario implements BenchmarkScenario {
 
         pass.drawIndexed(this.mesh.indexCount, count, 0, 0, firstInstance);
         ctx.counters.recordDraw(
-          this.mesh.triangleCount * count,
+          this.mesh.triangleCount,
           count,
-          this.mesh.vertexCount * count,
+          this.mesh.vertexCount,
         );
       }
     }

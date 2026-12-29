@@ -245,9 +245,9 @@ export class VegetationRenderer {
     if (options.indirectDrawArgsBuffer) {
       pass.drawIndexedIndirect(options.indirectDrawArgsBuffer, 0);
       counters.recordDraw(
-        mesh.triangleCount * visibleCount,
+        mesh.triangleCount,
         visibleCount,
-        mesh.vertexCount * visibleCount,
+        mesh.vertexCount,
       );
       return;
     }
@@ -262,7 +262,7 @@ export class VegetationRenderer {
       const count = b === batchCount - 1 ? visibleCount - offset : perBatch;
       if (count <= 0) continue;
       pass.drawIndexed(mesh.indexCount, count, 0, 0, offset);
-      counters.recordDraw(mesh.triangleCount * count, count, mesh.vertexCount * count);
+      counters.recordDraw(mesh.triangleCount, count, mesh.vertexCount);
       offset += count;
     }
   }

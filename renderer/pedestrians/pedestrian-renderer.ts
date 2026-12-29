@@ -209,7 +209,7 @@ export class PedestrianRenderer {
       const c = b === batchCount - 1 ? count - offset : perBatch;
       if (c <= 0) continue;
       pass.drawIndexed(mesh.indexCount, c, 0, 0, offset);
-      counters.recordDraw(mesh.triangleCount * c, c, mesh.vertexCount * c);
+      counters.recordDraw(mesh.triangleCount, c, mesh.vertexCount);
       offset += c;
     }
   }

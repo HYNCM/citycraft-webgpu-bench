@@ -111,6 +111,7 @@ export function analyzeBottlenecks(
   const drawStage = findStage(stages, '01-draw-submit');
   const buildingStage = findStage(stages, '02-building-density');
   const vegStage = findStage(stages, '03-vegetation-density');
+  const roadStage = findStage(stages, '04-road-network');
   const vehicleStage = findStage(stages, '05-vehicle-compute');
   const chunkStage = findStage(stages, '07-chunk-streaming');
   const integratedStage = findStage(stages, '08-integrated-city');
@@ -225,9 +226,25 @@ export function analyzeBottlenecks(
   }
 
   // 3. GPU Fragment / Overdraw
+  const vegGpuMs = timestampQueryAvailable ? (vegStage?.gpuFrameP95Ms ?? null) : null;
+  const integratedGpuMs = timestampQueryAvailable
+    ? (integratedStage?.gpuFrameP95Ms ?? null)
+    : null;
+  const resGpuDropPct =
+    resExp &&
+    resExp.baselineGpuFrameP95Ms !== null &&
+    resExp.experimentGpuFrameP95Ms !== null &&
+    resExp.baselineGpuFrameP95Ms > 0
+      ? ((resExp.experimentGpuFrameP95Ms - resExp.baselineGpuFrameP95Ms) /
+          resExp.baselineGpuFrameP95Ms) *
+        100
+      : null;
+
   if (
     (vegStage && (vegStage.frameTimeP95Ms ?? 0) > 22) ||
     (integratedStage && (integratedStage.frameTimeP95Ms ?? 0) > 22) ||
+    (vegGpuMs !== null && vegGpuMs >= 10.0) ||
+    (integratedGpuMs !== null && integratedGpuMs >= 12.0 && (resGpuDropPct ?? 0) <= -15) ||
     (resExp && resExp.supportsHypothesis)
   ) {
     const evidence: string[] = [];
@@ -235,21 +252,31 @@ export function analyzeBottlenecks(
     const expIds: string[] = [];
     let score = 0;
 
-    if (vegStage && (vegStage.frameTimeP95Ms ?? 0) > 22) {
+    if (vegStage && ((vegStage.frameTimeP95Ms ?? 0) > 22 || (vegGpuMs ?? 0) >= 10.0)) {
       evidence.push(
         `03-vegetation-density Frame P95=${vegStage.frameTimeP95Ms!.toFixed(2)} ms（CPU P95=${vegStage.cpuMainP95Ms?.toFixed(2) ?? 'N/A'} ms）`,
       );
-      if (vegStage.gpuFrameP95Ms !== null) {
-        evidence.push(`03-vegetation-density GPU P95=${vegStage.gpuFrameP95Ms.toFixed(2)} ms`);
+      if (vegGpuMs !== null) {
+        evidence.push(`03-vegetation-density GPU P95=${vegGpuMs.toFixed(2)} ms`);
       }
-      score += 30;
+      score += (vegGpuMs ?? 0) >= 10.0 ? 38 : 30;
+    }
+    if (integratedGpuMs !== null && integratedGpuMs >= 12.0) {
+      evidence.push(`08-integrated-city GPU P95=${integratedGpuMs.toFixed(2)} ms`);
+      score += 20;
     }
     if (resExp) {
       expIds.push(resExp.id);
       if (resExp.supportsHypothesis) {
-        evidence.push(
-          `对照实验「${resExp.name}」降低渲染分辨率后 Frame P95 改善 ${Math.abs(resExp.deltaFrameTimeP95Pct).toFixed(1)}%`,
-        );
+        if (resGpuDropPct !== null && resGpuDropPct <= -15) {
+          evidence.push(
+            `对照实验「${resExp.name}」降低分辨率后 GPU P95 从 ${resExp.baselineGpuFrameP95Ms!.toFixed(2)} ms 降至 ${resExp.experimentGpuFrameP95Ms!.toFixed(2)} ms（改善 ${Math.abs(resGpuDropPct).toFixed(1)}%）`,
+          );
+        } else {
+          evidence.push(
+            `对照实验「${resExp.name}」降低渲染分辨率后 Frame P95 改善 ${Math.abs(resExp.deltaFrameTimeP95Pct).toFixed(1)}%`,
+          );
+        }
         score += 45;
       } else {
         counterEvidence.push(
@@ -262,7 +289,9 @@ export function analyzeBottlenecks(
       const rawConf: BottleneckConfidence =
         resExp?.supportsHypothesis && timestampQueryAvailable
           ? 'high'
-          : resExp?.supportsHypothesis || (vegStage?.gpuFrameP95Ms ?? 0) > 16.7
+          : resExp?.supportsHypothesis ||
+              (vegGpuMs ?? 0) >= 10.0 ||
+              (vegStage?.gpuFrameP95Ms ?? 0) > 16.7
             ? 'medium'
             : 'low';
       candidates.push({
@@ -282,22 +311,29 @@ export function analyzeBottlenecks(
   }
 
   // 4. GPU Vertex / Geometry
+  const buildingGpuMs = timestampQueryAvailable
+    ? (buildingStage?.gpuFrameP95Ms ?? null)
+    : null;
   if (
     buildingStage &&
-    (buildingStage.frameTimeP95Ms ?? 0) > 25 &&
+    ((buildingStage.frameTimeP95Ms ?? 0) > 25 || (buildingGpuMs ?? 0) >= 10.0) &&
     (buildingStage.cpuMainP95Ms ?? 0) < 8.0
   ) {
     const evidence: string[] = [
       `02-building-density Frame P95=${buildingStage.frameTimeP95Ms!.toFixed(2)} ms，CPU P95=${buildingStage.cpuMainP95Ms?.toFixed(2) ?? 'N/A'} ms，Triangles=${buildingStage.triangles ?? 'N/A'}`,
     ];
-    if (buildingStage.gpuFrameP95Ms !== null) {
-      evidence.push(`02-building-density GPU P95=${buildingStage.gpuFrameP95Ms.toFixed(2)} ms`);
+    if (buildingGpuMs !== null) {
+      evidence.push(`02-building-density GPU P95=${buildingGpuMs.toFixed(2)} ms`);
     }
     const rawConf: BottleneckConfidence =
-      timestampQueryAvailable && (buildingStage.gpuFrameP95Ms ?? 0) > 16.7 ? 'high' : 'low';
+      timestampQueryAvailable && (buildingGpuMs ?? 0) > 16.7
+        ? 'high'
+        : timestampQueryAvailable && (buildingGpuMs ?? 0) >= 10.0
+          ? 'medium'
+          : 'low';
     candidates.push({
       category: 'gpu-vertex-geometry',
-      score: 42,
+      score: (buildingGpuMs ?? 0) >= 10.0 ? 52 : 42,
       confidence: capConfidence('gpu-vertex-geometry', rawConf, timestampQueryAvailable),
       summary: '高实例数量下的顶点变换与几何剔除负载偏高。',
       evidence,
@@ -311,15 +347,21 @@ export function analyzeBottlenecks(
   }
 
   // 5. GPU Compute
-  if (vehicleStage && (vehicleStage.frameTimeP95Ms ?? 0) > 25) {
+  const vehicleGpuMs = timestampQueryAvailable
+    ? (vehicleStage?.gpuFrameP95Ms ?? null)
+    : null;
+  if (
+    vehicleStage &&
+    ((vehicleStage.frameTimeP95Ms ?? 0) > 25 || (vehicleGpuMs ?? 0) >= 8.0)
+  ) {
     const evidence: string[] = [
       `05-vehicle-compute Frame P95=${vehicleStage.frameTimeP95Ms!.toFixed(2)} ms`,
     ];
-    if (vehicleStage.gpuFrameP95Ms !== null) {
-      evidence.push(`05-vehicle-compute GPU P95=${vehicleStage.gpuFrameP95Ms.toFixed(2)} ms`);
+    if (vehicleGpuMs !== null) {
+      evidence.push(`05-vehicle-compute GPU P95=${vehicleGpuMs.toFixed(2)} ms`);
     }
     const rawConf: BottleneckConfidence =
-      timestampQueryAvailable && (vehicleStage.gpuFrameP95Ms ?? 0) > 12 ? 'medium' : 'low';
+      timestampQueryAvailable && (vehicleGpuMs ?? 0) >= 8.0 ? 'medium' : 'low';
     candidates.push({
       category: 'gpu-compute',
       score: 36,
@@ -334,7 +376,7 @@ export function analyzeBottlenecks(
     });
   }
 
-  // 6. Chunk / Streaming Hitch
+  // 6. Chunk / Streaming Hitch (hard frame spikes)
   if (
     chunkStage &&
     chunkStage.frameTimeP99Ms !== null &&
@@ -357,35 +399,122 @@ export function analyzeBottlenecks(
     });
   }
 
+  // Detect minor P99 tail-latency spikes (e.g. Dirty Chunk road rebuild on main thread under VSync)
+  const tailSpikeStages: Array<{ stage: AssessmentStageRecord; deltaMs: number }> = [];
+  for (const st of [roadStage, chunkStage]) {
+    if (
+      st &&
+      st.frameTimeP99Ms !== null &&
+      st.frameTimeP95Ms !== null &&
+      st.frameTimeP99Ms - st.frameTimeP95Ms >= 2.0
+    ) {
+      tailSpikeStages.push({
+        stage: st,
+        deltaMs: st.frameTimeP99Ms - st.frameTimeP95Ms,
+      });
+    }
+  }
+
   // If no bottleneck crossed thresholds (e.g. VSync 60Hz ceiling or comfortable headroom)
   if (candidates.length === 0) {
     const maxP95 = measuredStages.reduce(
       (max, s) => Math.max(max, s.frameTimeP95Ms ?? 0),
       0,
     );
+    const maxCpuP95 = measuredStages.reduce(
+      (max, s) => Math.max(max, s.cpuMainP95Ms ?? 0),
+      0,
+    );
+    const evidence: string[] = [
+      `已测阶段最大 Frame P95 = ${maxP95.toFixed(2)} ms（主线程 CPU P95 峰值 = ${maxCpuP95.toFixed(2)} ms）`,
+    ];
+    const recommendations: string[] = [
+      '如受限于 VSync 60Hz，可在高负载容量搜索档位观察 P95 拐点。',
+    ];
+
+    if (timestampQueryAvailable) {
+      const gpuStages = measuredStages
+        .filter((s) => s.gpuFrameP95Ms !== null && s.gpuFrameP95Ms > 0)
+        .sort((a, b) => (b.gpuFrameP95Ms ?? 0) - (a.gpuFrameP95Ms ?? 0));
+
+      if (gpuStages.length > 0) {
+        const topGpu = gpuStages[0];
+        const peakGpuMs = topGpu.gpuFrameP95Ms!;
+        const util60 = (peakGpuMs / 16.67) * 100;
+        const util30 = (peakGpuMs / 33.33) * 100;
+        const estFps = Math.max(1, Math.round(1000 / peakGpuMs));
+        evidence.push(
+          `硬件 GPU P95 峰值 = ${peakGpuMs.toFixed(2)} ms（${topGpu.id}），占 60 FPS 预算 ${util60.toFixed(1)}% / 30 FPS 预算 ${util30.toFixed(1)}%，理论无锁帧 GPU 吞吐约 ${estFps} FPS`,
+        );
+        const top3Text = gpuStages
+          .slice(0, 3)
+          .map((s) => `${s.id} ${s.gpuFrameP95Ms!.toFixed(2)} ms`)
+          .join(' > ');
+        evidence.push(`GPU 耗时前三阶段：${top3Text}`);
+      }
+
+      if (
+        resExp &&
+        resExp.baselineGpuFrameP95Ms !== null &&
+        resExp.experimentGpuFrameP95Ms !== null &&
+        resExp.baselineGpuFrameP95Ms > 0
+      ) {
+        const gpuChangePct =
+          ((resExp.experimentGpuFrameP95Ms - resExp.baselineGpuFrameP95Ms) /
+            resExp.baselineGpuFrameP95Ms) *
+          100;
+        const sign = gpuChangePct > 0 ? '+' : '';
+        evidence.push(
+          `分辨率缩放对照 GPU P95：${resExp.baselineGpuFrameP95Ms.toFixed(2)} ms → ${resExp.experimentGpuFrameP95Ms.toFixed(2)} ms（变化 ${sign}${gpuChangePct.toFixed(1)}%）`,
+        );
+      }
+    }
+
+    evidence.push(
+      `可追踪 GPU 资源峰值 = ${(peakGpuBytes / (1024 * 1024)).toFixed(1)} MB (${memoryBudgetLevel})`,
+    );
+
+    const items: BottleneckItem[] = [
+      {
+        category: 'unknown',
+        severity: 'primary',
+        confidence: 'low',
+        summary:
+          maxP95 <= 18.5
+            ? '各阶段帧时间均处于充裕预算内（可能受显示器 VSync/刷新率上限约束），未观察到单一主导瓶颈。'
+            : '未检测到指向单一子系统的显著瓶颈特征，建议结合更大规模负载或对照实验进一步确认。',
+        evidence,
+        counterEvidence: [],
+        experimentIds: experiments.map((e) => e.id),
+        recommendations,
+      },
+    ];
+
+    if (tailSpikeStages.length > 0) {
+      recommendations.push(
+        '可将 Dirty Chunk 道路网格重建迁移至 geometry.worker.ts 异步执行，消除 P99 尾延迟毛刺。',
+      );
+      items.push({
+        category: 'chunk-streaming',
+        severity: 'minor',
+        confidence: 'low',
+        summary: '检测到局部几何重建/流式切换引起的轻微 P99 尾延迟毛刺（整体仍满足帧率目标）。',
+        evidence: tailSpikeStages.map(
+          ({ stage, deltaMs }) =>
+            `${stage.id} P99=${stage.frameTimeP99Ms!.toFixed(2)} ms（较 P95 ${stage.frameTimeP95Ms!.toFixed(2)} ms 高出 +${deltaMs.toFixed(2)} ms）`,
+        ),
+        counterEvidence: ['在当前测试设备上未导致 P95 超标，但在弱单核 CPU 上可能放大为偶发卡顿'],
+        experimentIds: [],
+        recommendations: [
+          '将 Dirty Chunk 道路/区块网格重建迁移至 Web Worker（geometry.worker.ts）异步生成后上传。',
+        ],
+      });
+    }
+
     return {
       primaryBottleneck: 'unknown',
       confidence: 'low',
-      items: [
-        {
-          category: 'unknown',
-          severity: 'primary',
-          confidence: 'low',
-          summary:
-            maxP95 <= 18.5
-              ? '各阶段帧时间均处于充裕预算内（可能受显示器 VSync/刷新率上限约束），未观察到单一主导瓶颈。'
-              : '未检测到指向单一子系统的显著瓶颈特征，建议结合更大规模负载或对照实验进一步确认。',
-          evidence: [
-            `已测阶段最大 Frame P95 = ${maxP95.toFixed(2)} ms`,
-            `可追踪 GPU 资源峰值 = ${(peakGpuBytes / (1024 * 1024)).toFixed(1)} MB (${memoryBudgetLevel})`,
-          ],
-          counterEvidence: [],
-          experimentIds: experiments.map((e) => e.id),
-          recommendations: [
-            '如受限于 VSync 60Hz，可在高负载容量搜索档位观察 P95 拐点。',
-          ],
-        },
-      ],
+      items,
       experiments: [...experiments],
       limitations,
     };

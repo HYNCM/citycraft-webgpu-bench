@@ -203,6 +203,19 @@ describe('CounterTracker & CpuTimer', () => {
     expect(fresh.triangles).toBe(0);
   });
 
+  it('multiplies triangleCount and vertexCount by instanceCount exactly once', () => {
+    const tracker = new CounterTracker(2);
+    tracker.beginFrame();
+    tracker.recordDraw(12, 30000, 24);
+    tracker.endFrame();
+
+    const snap = tracker.getSnapshot();
+    expect(snap.drawCalls).toBe(1);
+    expect(snap.triangles).toBe(360000);
+    expect(snap.vertices).toBe(720000);
+    expect(snap.instancesSubmitted).toBe(30000);
+  });
+
   it('tracks CPU main frame and window average', () => {
     const cpu = new CpuTimer(4);
     cpu.recordMainFrameMs(4);

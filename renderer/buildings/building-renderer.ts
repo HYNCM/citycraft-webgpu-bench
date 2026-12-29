@@ -349,9 +349,9 @@ export class BuildingRenderer {
     if (options.indirectDrawArgsBuffer) {
       pass.drawIndexedIndirect(options.indirectDrawArgsBuffer, 0);
       counters.recordDraw(
-        mesh.triangleCount * visibleCount,
+        mesh.triangleCount,
         visibleCount,
-        mesh.vertexCount * visibleCount,
+        mesh.vertexCount,
       );
       return;
     }
@@ -371,10 +371,10 @@ export class BuildingRenderer {
         pass.setVertexBuffer(0, m.vertexBuffer);
         pass.setIndexBuffer(m.indexBuffer, m.indexFormat);
         pass.drawIndexed(m.indexCount, count, 0, 0, offset);
-        counters.recordDraw(m.triangleCount * count, count, m.vertexCount * count);
+        counters.recordDraw(m.triangleCount, count, m.vertexCount);
       } else {
         pass.drawIndexed(mesh.indexCount, count, 0, 0, offset);
-        counters.recordDraw(mesh.triangleCount * count, count, mesh.vertexCount * count);
+        counters.recordDraw(mesh.triangleCount, count, mesh.vertexCount);
       }
       offset += count;
     }

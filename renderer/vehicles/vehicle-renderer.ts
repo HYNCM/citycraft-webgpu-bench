@@ -210,9 +210,9 @@ export class VehicleRenderer {
     pass.drawIndexed(this.mesh.indexCount, count, 0, 0, 0);
 
     counters.recordDraw(
-      this.mesh.triangleCount * count,
+      this.mesh.triangleCount,
       count,
-      this.mesh.vertexCount * count,
+      this.mesh.vertexCount,
     );
   }
 
