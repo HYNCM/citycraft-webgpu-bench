@@ -381,4 +381,54 @@ describe('ResourceCeilingProber', () => {
     expect(report.status).toBe('aborted');
     expect(report.results[0]?.status).toBe('aborted');
   });
+
+  it('applies VSync quantization tolerance to Frame P95 (<= 17.5ms @ 60 FPS) while keeping GPU P95 strict (<= 16.7ms)', async () => {
+    const { gpu } = makeMockGpuContext({ timestampQuerySupported: true });
+    const deps = makeMockDeps(gpu);
+
+    const fakeRunner = makeFakeRunner(async (cfg) => {
+      const b = cfg.counts?.buildings ?? 0;
+      if (b <= 5_000) {
+        // 120Hz VSync quantization jitter (17.0ms) with GPU well under 16.67ms -> MUST PASS
+        return {
+          reports: [makeFakeReport(cfg, { fpsAvg: 95, frameTimeP95Ms: 17.0, gpuFrameP95Ms: 11.8 })],
+          repeats: [],
+          aborted: false,
+        };
+      }
+      if (b <= 10_000) {
+        // GPU P95 > 16.67ms even when Frame P95 <= 17.5ms -> MUST FAIL strictly on GPU P95
+        return {
+          reports: [makeFakeReport(cfg, { fpsAvg: 75, frameTimeP95Ms: 17.2, gpuFrameP95Ms: 17.0 })],
+          repeats: [],
+          aborted: false,
+        };
+      }
+      // Real frame drop (25.0ms > 17.5ms) -> MUST FAIL on Frame P95
+      return {
+        reports: [makeFakeReport(cfg, { fpsAvg: 55, frameTimeP95Ms: 25.0, gpuFrameP95Ms: 15.0 })],
+        repeats: [],
+        aborted: false,
+      };
+    });
+
+    const prober = new ResourceCeilingProber(deps, fakeRunner);
+    const report = await prober.start({
+      ...DEFAULT_CEILING_CONFIG,
+      probes: ['max-buildings'],
+      targetFps: 60,
+      qualityTier: 'realistic-game',
+      binaryRefineSteps: 2,
+      verificationRounds: 1,
+      stepCooldownMs: 0,
+    });
+
+    const res = report.results[0]!;
+    expect(res.status).toBe('confirmed');
+    expect(res.measuredMax).toBeGreaterThanOrEqual(5_000);
+    expect(res.steps.some((s) => s.value === 5_000 && s.passed)).toBe(true);
+    const gpuFailStep = res.steps.find((s) => s.value === 10_000);
+    expect(gpuFailStep?.passed).toBe(false);
+    expect(gpuFailStep?.stopReason).toContain('GPU P95');
+  });
 });

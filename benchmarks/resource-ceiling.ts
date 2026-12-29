@@ -250,6 +250,10 @@ function createReportId(): string {
   return `ceiling-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
 }
 
+export function getFrameP95BudgetLimitMs(targetFps: 30 | 60): number {
+  return targetFps === 60 ? 17.5 : 34.3;
+}
+
 function sumErrors(errors: ErrorCounts): number {
   return (
     errors.deviceLost +
@@ -735,6 +739,7 @@ export class ResourceCeilingProber {
     config: CeilingProbeConfig,
   ): { passed: boolean; stopReason: string | null } {
     const budgetMs = 1000 / config.targetFps;
+    const frameBudgetLimitMs = getFrameP95BudgetLimitMs(config.targetFps);
     if (errors.deviceLost > 0) {
       return { passed: false, stopReason: 'device-lost' };
     }
@@ -747,10 +752,10 @@ export class ResourceCeilingProber {
     if (fpsAvg <= 0) {
       return { passed: false, stopReason: 'zero-fps' };
     }
-    if (frameTimeP95Ms > budgetMs) {
+    if (frameTimeP95Ms > frameBudgetLimitMs) {
       return {
         passed: false,
-        stopReason: `Frame P95 ${frameTimeP95Ms.toFixed(2)}ms > ${budgetMs.toFixed(1)}ms`,
+        stopReason: `Frame P95 ${frameTimeP95Ms.toFixed(2)}ms > ${frameBudgetLimitMs.toFixed(1)}ms (VSync 容差)`,
       };
     }
 

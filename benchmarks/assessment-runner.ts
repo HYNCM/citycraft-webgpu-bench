@@ -820,13 +820,14 @@ export class AssessmentRunner {
         params.onDeviceLost();
       }
 
+      const frameP95LimitMs = stepTargetFps === 60 ? 17.5 : 34.3;
       const gpuOverBudget =
         this.deps.gpu?.timestampQuerySupported &&
         rep.metrics.gpuFrameP95Ms !== null &&
         rep.metrics.gpuFrameP95Ms > stepBudgetMs;
 
       const passed =
-        rep.metrics.frameTimeP95Ms <= stepBudgetMs &&
+        rep.metrics.frameTimeP95Ms <= frameP95LimitMs &&
         !gpuOverBudget &&
         rep.metrics.fpsAvg > 0 &&
         sumErrors(rep.errors) === 0 &&
@@ -857,7 +858,7 @@ export class AssessmentRunner {
               ? 'gpu-error'
               : gpuOverBudget
                 ? `gpuFrameP95Ms (${rep.metrics.gpuFrameP95Ms!.toFixed(2)}) > ${stepBudgetMs}`
-                : `frameTimeP95Ms (${rep.metrics.frameTimeP95Ms.toFixed(2)}) > ${stepBudgetMs}`
+                : `frameTimeP95Ms (${rep.metrics.frameTimeP95Ms.toFixed(2)}) > ${frameP95LimitMs.toFixed(1)}`
           : undefined,
       };
       searchSteps.push(step);

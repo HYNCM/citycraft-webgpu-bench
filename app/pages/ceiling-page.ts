@@ -262,8 +262,8 @@ export class CeilingPage {
           <div class="form-group">
             <label class="form-label" for="ceil-fps">目标帧率门槛</label>
             <select id="ceil-fps" class="form-select">
-              <option value="30">30 FPS (≤ 33.3 ms)</option>
-              <option value="60">60 FPS (≤ 16.7 ms)</option>
+              <option value="30">30 FPS (GPU ≤ 33.3 ms · Frame ≤ 34.3 ms)</option>
+              <option value="60">60 FPS (GPU ≤ 16.7 ms · Frame ≤ 17.5 ms)</option>
             </select>
           </div>
           <div class="form-group">
