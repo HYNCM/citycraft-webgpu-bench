@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>CityCraft Bench — 城市容量评估</title>
+  </head>
+  <body>
+    <div id="app" class="lab-shell">
+      <!-- Left Sidebar (238px) -->
+      <aside id="sidebar" class="lab-sidebar" aria-label="主导航">
+        <div class="sidebar-brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="5" stroke="#42d7e8" stroke-width="1.6" />
+              <path d="M6 15L10 9L14 13L18 7" stroke="#5d9cff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+              <circle cx="18" cy="7" r="1.5" fill="#55d69e" />
+            </svg>
+          </div>
+          <div class="brand-text">
+            <div class="brand-name">CityCraft Bench</div>
+            <div class="brand-sub">WEBGPU CAPACITY LAB</div>
+          </div>
+        </div>
+
+        <nav class="sidebar-nav" aria-label="工作区导航">
+          <div class="nav-section-label">WORKSPACE</div>
+          <button type="button" class="nav-item active" data-page="overview" data-testid="nav-overview">
+            <span class="nav-dot"></span>
+            <span class="nav-label">评估总览</span>
+          </button>
+          <button type="button" class="nav-item" data-page="runner" data-testid="nav-runner">
+            <span class="nav-dot"></span>
+            <span class="nav-label">自动化测试</span>
+          </button>
+          <button type="button" class="nav-item" data-page="capacity" data-testid="nav-capacity">
+            <span class="nav-dot"></span>
+            <span class="nav-label">城市容量</span>
+          </button>
+          <button type="button" class="nav-item" data-page="diagnosis" data-testid="nav-diagnosis">
+            <span class="nav-dot"></span>
+            <span class="nav-label">瓶颈诊断</span>
+          </button>
+          <button type="button" class="nav-item" data-page="report" data-testid="nav-report">
+            <span class="nav-dot"></span>
+            <span class="nav-label">测试报告</span>
+          </button>
+
+          <div class="nav-section-label nav-section-settings">SETTINGS</div>
+          <button type="button" class="nav-item" data-page="settings" data-testid="nav-settings">
+            <span class="nav-dot"></span>
+            <span class="nav-label">测试配置</span>
+          </button>
+        </nav>
+
+        <div id="sidebar-gpu-status" class="sidebar-gpu-box" data-testid="sidebar-gpu-status">
+          <div class="gpu-box-head">
+            <span class="status-indicator" id="sidebar-gpu-dot"></span>
+            <span class="gpu-box-title">WebGPU 运行状态</span>
+          </div>
+          <div class="gpu-box-meta" id="sidebar-gpu-meta">正在初始化设备...</div>
+          <div class="gpu-box-sub tabular-nums" id="sidebar-gpu-sub">Errors: 0 · Timestamp: --</div>
+        </div>
+      </aside>
+
+      <!-- Main Column -->
+      <div class="lab-main">
+        <!-- Topbar (68px) -->
+        <header id="topbar" class="lab-topbar">
+          <div class="topbar-left">
+            <button type="button" id="mobile-nav-toggle" class="mobile-nav-toggle" aria-label="切换菜单">☰</button>
+            <div class="breadcrumb">
+              <span class="crumb-root">CityCraft Bench</span>
+              <span class="crumb-sep">/</span>
+              <span id="topbar-page-title" class="crumb-current">评估总览</span>
+            </div>
+          </div>
+
+          <div class="topbar-right">
+            <span id="topbar-status-pill" class="status-pill status-idle" data-testid="topbar-status-pill">
+              <span class="pill-dot"></span>
+              <span id="topbar-status-text">待命 · Ready</span>
+            </span>
+            <span class="version-chip">v1.2.0 · WebGPU Real Bench</span>
+          </div>
+        </header>
+
+        <!-- Blocking WebGPU Error Banner (shown only if WebGPU unavailable) -->
+        <div id="webgpu-error-banner" class="error-banner hidden" role="alert" data-testid="webgpu-error-banner"></div>
+
+        <!-- Centered Spacious Content Area (max 1500px) -->
+        <main id="page-scroll" class="lab-content-scroll">
+          <div id="page-container" class="lab-content-inner">
+            <section id="page-overview" class="lab-page" data-page="overview"></section>
+            <section id="page-runner" class="lab-page hidden" data-page="runner"></section>
+            <section id="page-capacity" class="lab-page hidden" data-page="capacity"></section>
+            <section id="page-diagnosis" class="lab-page hidden" data-page="diagnosis"></section>
+            <section id="page-report" class="lab-page hidden" data-page="report"></section>
+            <section id="page-settings" class="lab-page hidden" data-page="settings"></section>
+          </div>
+        </main>
+      </div>
+    </div>
+
+    <!-- Persistent WebGPU Canvas (parked offscreen when not on runner page) -->
+    <div id="canvas-parking" class="canvas-parked" aria-hidden="true">
+      <canvas id="bench-canvas" class="bench-canvas" width="1280" height="720" data-testid="bench-canvas"></canvas>
+    </div>
+
+    <!-- Device Limits / Features Modal -->
+    <div id="device-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="device-modal-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3 id="device-modal-title" class="modal-title">WebGPU 设备能力与限制</h3>
+          <button type="button" id="device-modal-close" class="btn btn-ghost btn-sm" aria-label="关闭">✕</button>
+        </div>
+        <div id="device-modal-body" class="modal-body"></div>
+      </div>
+    </div>
+
+    <!-- Toast Notification Container -->
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+    <script type="module" src="/app/main.ts"></script>
+  </body>
+</html>

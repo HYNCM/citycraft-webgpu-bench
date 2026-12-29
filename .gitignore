@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.vite/
+playwright-report/
+test-results/
+coverage/
+*.local
+.DS_Store
+tsconfig.tsbuildinfo
+public/latest-assessment-report.json
+public/latest-auto-results.json
+docs/results/latest/

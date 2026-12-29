@@ -1,0 +1,396 @@
+import type { ICounterTracker } from '../../core/contracts.js';
+import {
+  INSTANCE_BYTE_STRIDE,
+  type InstanceStore,
+  type MeshData,
+} from '../../data/schemas/types.js';
+import type { Camera } from '../camera/camera.js';
+import {
+  type BatchStrategy,
+  type GpuMeshBuffers,
+  type LodTier,
+  type ProceduralTextureSet,
+  type RendererContext,
+  STANDARD_VERTEX_LAYOUT,
+  createBoxMeshData,
+  createRegisteredBuffer,
+  uploadMeshData,
+} from '../common/procedural-textures.js';
+import basicInstancedWgsl from '../shaders/basic-instanced.wgsl?raw';
+import buildingPbrWgsl from '../shaders/building-pbr.wgsl?raw';
+
+export interface BuildingRenderOptions {
+  usePbrTextures?: boolean;
+  batchStrategy?: BatchStrategy;
+  lodTier?: LodTier;
+  batchCount?: number;
+  visibleCount?: number;
+  indirectDrawArgsBuffer?: GPUBuffer;
+  visibleIndicesBuffer?: GPUBuffer;
+  useIndirectIndex?: boolean;
+  fogDensity?: number;
+  ambient?: number;
+}
+
+const BUILDING_UNIFORM_FLOATS = 28; // mat4(16) + camPos(4) + sunDir(4) + params(4)
+const BASIC_UNIFORM_FLOATS = 24; // mat4(16) + camPos(4) + params(4)
+
+export class BuildingRenderer {
+  private readonly ctx: RendererContext;
+  private readonly owner = 'building-renderer';
+
+  private readonly pbrUniformData = new Float32Array(BUILDING_UNIFORM_FLOATS);
+  private readonly basicUniformData = new Float32Array(BASIC_UNIFORM_FLOATS);
+
+  private readonly pbrUniformBuffer: GPUBuffer;
+  private readonly basicUniformBuffer: GPUBuffer;
+
+  private readonly lodMeshes: GpuMeshBuffers[] = [];
+  private instanceBuffer: GPUBuffer | null = null;
+  private fallbackVisibleIndicesBuffer: GPUBuffer;
+  private instanceCount = 0;
+
+  private pbrPipeline: GPURenderPipeline | null = null;
+  private basicPipeline: GPURenderPipeline | null = null;
+  private pbrUniformBg: GPUBindGroup | null = null;
+  private basicUniformBg: GPUBindGroup | null = null;
+  private instanceBg: GPUBindGroup | null = null;
+  private textureBg: GPUBindGroup | null = null;
+
+  private disposed = false;
+
+  constructor(
+    ctx: RendererContext,
+    textures?: ProceduralTextureSet,
+    archetypeMeshes?: readonly MeshData[],
+  ) {
+    this.ctx = ctx;
+
+    this.pbrUniformBuffer = createRegisteredBuffer(
+      ctx.device,
+      ctx.resources,
+      this.owner,
+      'building-pbr-uniforms',
+      BUILDING_UNIFORM_FLOATS * 4,
+      GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    );
+
+    this.basicUniformBuffer = createRegisteredBuffer(
+      ctx.device,
+      ctx.resources,
+      this.owner,
+      'building-basic-uniforms',
+      BASIC_UNIFORM_FLOATS * 4,
+      GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    );
+
+    this.fallbackVisibleIndicesBuffer = createRegisteredBuffer(
+      ctx.device,
+      ctx.resources,
+      this.owner,
+      'building-fallback-visible-indices',
+      16,
+      GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      new Uint32Array([0, 1, 2, 3]),
+    );
+
+    if (archetypeMeshes && archetypeMeshes.length > 0) {
+      for (let i = 0; i < archetypeMeshes.length; i++) {
+        this.lodMeshes.push(
+          uploadMeshData(
+            ctx.device,
+            ctx.resources,
+            this.owner,
+            `building-mesh-${i}`,
+            archetypeMeshes[i],
+          ),
+        );
+      }
+    } else {
+      // Default LOD0 (detailed tower), LOD1 (mid), LOD2 (low box)
+      this.lodMeshes.push(
+        uploadMeshData(ctx.device, ctx.resources, this.owner, 'building-lod0', createBoxMeshData(1, 3, 1)),
+        uploadMeshData(ctx.device, ctx.resources, this.owner, 'building-lod1', createBoxMeshData(1, 2.5, 1)),
+        uploadMeshData(ctx.device, ctx.resources, this.owner, 'building-lod2', createBoxMeshData(1, 2, 1)),
+      );
+    }
+
+    this.ensurePipelines();
+    if (textures) {
+      this.setTextures(textures);
+    }
+  }
+
+  private ensurePipelines(): void {
+    const depthStencil: GPUDepthStencilState | undefined = this.ctx.depthFormat
+      ? {
+          format: this.ctx.depthFormat,
+          depthWriteEnabled: true,
+          depthCompare: 'less',
+        }
+      : undefined;
+
+    this.pbrPipeline = this.ctx.pipelines.getOrCreateRenderPipeline(
+      `building-pbr:${this.ctx.colorFormat}:${this.ctx.depthFormat ?? 'none'}`,
+      () => {
+        const module = this.ctx.device.createShaderModule({
+          label: 'building-pbr-shader',
+          code: buildingPbrWgsl,
+        });
+        return this.ctx.device.createRenderPipeline({
+          label: 'building-pbr-pipeline',
+          layout: 'auto',
+          vertex: {
+            module,
+            entryPoint: 'vs_main',
+            buffers: [STANDARD_VERTEX_LAYOUT],
+          },
+          fragment: {
+            module,
+            entryPoint: 'fs_main',
+            targets: [{ format: this.ctx.colorFormat }],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'back' },
+          depthStencil,
+        });
+      },
+    );
+
+    this.basicPipeline = this.ctx.pipelines.getOrCreateRenderPipeline(
+      `basic-instanced:${this.ctx.colorFormat}:${this.ctx.depthFormat ?? 'none'}`,
+      () => {
+        const module = this.ctx.device.createShaderModule({
+          label: 'basic-instanced-shader',
+          code: basicInstancedWgsl,
+        });
+        return this.ctx.device.createRenderPipeline({
+          label: 'basic-instanced-pipeline',
+          layout: 'auto',
+          vertex: {
+            module,
+            entryPoint: 'vs_main',
+            buffers: [STANDARD_VERTEX_LAYOUT],
+          },
+          fragment: {
+            module,
+            entryPoint: 'fs_main',
+            targets: [{ format: this.ctx.colorFormat }],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'back' },
+          depthStencil,
+        });
+      },
+    );
+
+    this.pbrUniformBg = this.ctx.bindGroups.getOrCreate('building-pbr-uniform-bg', () =>
+      this.ctx.device.createBindGroup({
+        label: 'building-pbr-uniform-bg',
+        layout: this.pbrPipeline!.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: { buffer: this.pbrUniformBuffer } }],
+      }),
+    );
+
+    this.basicUniformBg = this.ctx.bindGroups.getOrCreate('building-basic-uniform-bg', () =>
+      this.ctx.device.createBindGroup({
+        label: 'building-basic-uniform-bg',
+        layout: this.basicPipeline!.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: { buffer: this.basicUniformBuffer } }],
+      }),
+    );
+  }
+
+  public setTextures(textures: ProceduralTextureSet): void {
+    if (!this.pbrPipeline) return;
+    this.textureBg = this.ctx.bindGroups.getOrCreate('building-pbr-tex-bg', () =>
+      this.ctx.device.createBindGroup({
+        label: 'building-pbr-tex-bg',
+        layout: this.pbrPipeline!.getBindGroupLayout(2),
+        entries: [
+          { binding: 0, resource: textures.repeatSampler },
+          { binding: 1, resource: textures.buildingAlbedo.createView() },
+          { binding: 2, resource: textures.buildingNormal.createView() },
+          { binding: 3, resource: textures.buildingRoughnessMetallic.createView() },
+        ],
+      }),
+    );
+  }
+
+  public uploadInstances(
+    store: InstanceStore,
+    counters?: ICounterTracker,
+    visibleIndicesBuffer?: GPUBuffer,
+  ): void {
+    this.instanceCount = store.count;
+    const byteLength = Math.max(32, store.count * INSTANCE_BYTE_STRIDE);
+
+    if (!this.instanceBuffer || this.instanceBuffer.size < byteLength) {
+      if (this.instanceBuffer) {
+        this.ctx.resources.destroyBuffer(this.instanceBuffer);
+      }
+      this.instanceBuffer = createRegisteredBuffer(
+        this.ctx.device,
+        this.ctx.resources,
+        this.owner,
+        'building-instances',
+        byteLength,
+        GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      );
+      this.ctx.bindGroups.invalidate('building-instance-bg');
+    }
+
+    if (store.count > 0) {
+      const uploadBytes = store.count * INSTANCE_BYTE_STRIDE;
+      this.ctx.device.queue.writeBuffer(
+        this.instanceBuffer,
+        0,
+        store.packed.buffer,
+        store.packed.byteOffset,
+        uploadBytes,
+      );
+      counters?.recordBufferUpload(uploadBytes);
+    }
+
+    this.rebuildInstanceBindGroup(visibleIndicesBuffer);
+  }
+
+  public setExternalInstanceBuffer(
+    instanceBuffer: GPUBuffer,
+    count: number,
+    visibleIndicesBuffer?: GPUBuffer,
+  ): void {
+    this.instanceBuffer = instanceBuffer;
+    this.instanceCount = count;
+    this.ctx.bindGroups.invalidate('building-instance-bg');
+    this.rebuildInstanceBindGroup(visibleIndicesBuffer);
+  }
+
+  private rebuildInstanceBindGroup(visibleIndicesBuffer?: GPUBuffer): void {
+    if (!this.instanceBuffer || !this.pbrPipeline) return;
+    const visBuf = visibleIndicesBuffer ?? this.fallbackVisibleIndicesBuffer;
+    this.instanceBg = this.ctx.bindGroups.getOrCreate('building-instance-bg', () =>
+      this.ctx.device.createBindGroup({
+        label: 'building-instance-bg',
+        layout: this.pbrPipeline!.getBindGroupLayout(1),
+        entries: [
+          { binding: 0, resource: { buffer: this.instanceBuffer! } },
+          { binding: 1, resource: { buffer: visBuf } },
+        ],
+      }),
+    );
+  }
+
+  public render(
+    pass: GPURenderPassEncoder,
+    camera: Camera,
+    counters: ICounterTracker,
+    options: BuildingRenderOptions = {},
+  ): void {
+    if (this.disposed || !this.instanceBuffer || this.instanceCount === 0 || !this.instanceBg) {
+      return;
+    }
+
+    const usePbr = (options.usePbrTextures ?? true) && this.textureBg !== null;
+    const useIndirect = options.useIndirectIndex ? 1.0 : 0.0;
+    const visibleCount = Math.min(
+      this.instanceCount,
+      options.visibleCount ?? this.instanceCount,
+    );
+    if (visibleCount === 0 && !options.indirectDrawArgsBuffer) return;
+
+    if (usePbr && this.pbrPipeline && this.pbrUniformBg && this.textureBg) {
+      camera.writeCameraUniforms(this.pbrUniformData, 0);
+      this.pbrUniformData[20] = 0.55;
+      this.pbrUniformData[21] = 0.78;
+      this.pbrUniformData[22] = 0.3;
+      this.pbrUniformData[23] = 0.0;
+      this.pbrUniformData[24] = useIndirect;
+      this.pbrUniformData[25] = 1.0;
+      this.pbrUniformData[26] = options.ambient ?? 0.28;
+      this.pbrUniformData[27] = options.fogDensity ?? 0.00022;
+
+      this.ctx.device.queue.writeBuffer(this.pbrUniformBuffer, 0, this.pbrUniformData);
+      counters.recordBufferUpload(this.pbrUniformData.byteLength);
+
+      pass.setPipeline(this.pbrPipeline);
+      counters.recordPipelineSwitch();
+
+      pass.setBindGroup(0, this.pbrUniformBg);
+      pass.setBindGroup(1, this.instanceBg);
+      pass.setBindGroup(2, this.textureBg);
+      counters.recordBindGroupSet();
+      counters.recordBindGroupSet();
+      counters.recordBindGroupSet();
+    } else if (this.basicPipeline && this.basicUniformBg) {
+      camera.writeCameraUniforms(this.basicUniformData, 0);
+      this.basicUniformData[20] = useIndirect;
+      this.basicUniformData[21] = 0;
+      this.basicUniformData[22] = 0;
+      this.basicUniformData[23] = 0;
+
+      this.ctx.device.queue.writeBuffer(this.basicUniformBuffer, 0, this.basicUniformData);
+      counters.recordBufferUpload(this.basicUniformData.byteLength);
+
+      pass.setPipeline(this.basicPipeline);
+      counters.recordPipelineSwitch();
+
+      pass.setBindGroup(0, this.basicUniformBg);
+      pass.setBindGroup(1, this.instanceBg);
+      counters.recordBindGroupSet();
+      counters.recordBindGroupSet();
+    } else {
+      return;
+    }
+
+    const lodIndex = this.selectLodIndex(options.lodTier ?? 'auto');
+    const mesh = this.lodMeshes[lodIndex] ?? this.lodMeshes[0];
+    pass.setVertexBuffer(0, mesh.vertexBuffer);
+    pass.setIndexBuffer(mesh.indexBuffer, mesh.indexFormat);
+
+    if (options.indirectDrawArgsBuffer) {
+      pass.drawIndexedIndirect(options.indirectDrawArgsBuffer, 0);
+      counters.recordDraw(
+        mesh.triangleCount * visibleCount,
+        visibleCount,
+        mesh.vertexCount * visibleCount,
+      );
+      return;
+    }
+
+    const strategy = options.batchStrategy ?? 'single';
+    const batchCount =
+      strategy === 'single' ? 1 : Math.max(1, Math.min(visibleCount, options.batchCount ?? 8));
+    const perBatch = Math.floor(visibleCount / batchCount);
+    let offset = 0;
+
+    for (let b = 0; b < batchCount; b++) {
+      const count = b === batchCount - 1 ? visibleCount - offset : perBatch;
+      if (count <= 0) continue;
+
+      if (strategy === 'by-archetype' && this.lodMeshes.length > 1) {
+        const m = this.lodMeshes[b % this.lodMeshes.length];
+        pass.setVertexBuffer(0, m.vertexBuffer);
+        pass.setIndexBuffer(m.indexBuffer, m.indexFormat);
+        pass.drawIndexed(m.indexCount, count, 0, 0, offset);
+        counters.recordDraw(m.triangleCount * count, count, m.vertexCount * count);
+      } else {
+        pass.drawIndexed(mesh.indexCount, count, 0, 0, offset);
+        counters.recordDraw(mesh.triangleCount * count, count, mesh.vertexCount * count);
+      }
+      offset += count;
+    }
+  }
+
+  private selectLodIndex(tier: LodTier): number {
+    if (tier === 'lod0') return 0;
+    if (tier === 'lod1') return Math.min(1, this.lodMeshes.length - 1);
+    if (tier === 'lod2') return Math.min(2, this.lodMeshes.length - 1);
+    return 0;
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.ctx.resources.destroyByOwner(this.owner);
+    this.instanceBuffer = null;
+  }
+}
