@@ -289,8 +289,7 @@ export class BuildingDensityScenario implements BenchmarkScenario {
       this.buildingRenderer.renderShadow(shadowPass, this.shadowMap, ctx.counters, {
         lodTier,
         visibleCount: this.cpuVisibleCount,
-        indirectDrawArgsBuffer: useGpuCull ? this.culler.getIndirectArgsBuffer() : undefined,
-        useIndirectIndex: useGpuCull,
+        useIndirectIndex: false,
       });
       shadowPass.end();
     }

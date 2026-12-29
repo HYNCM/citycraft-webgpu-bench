@@ -45,6 +45,8 @@ export class WebGpuTimer implements IGpuTimer {
   private validSampleCount = 0;
   private droppedRingFullCount = 0;
   private readbackErrorCount = 0;
+  private completedSampleSeq = 0;
+  private consumedSampleSeq = 0;
   private disposed = false;
 
   constructor(device: GPUDevice) {
@@ -214,6 +216,7 @@ export class WebGpuTimer implements IGpuTimer {
           slot.state = 'idle';
           this.lastFrameGpuMs = totalMs;
           this.lastPassBreakdown = breakdown;
+          this.completedSampleSeq++;
         })
         .catch(() => {
           this.readbackErrorCount++;
@@ -224,6 +227,14 @@ export class WebGpuTimer implements IGpuTimer {
 
   getLastFrameGpuMs(): number | null {
     return this.available ? this.lastFrameGpuMs : null;
+  }
+
+  consumeLastFrameGpuMs(): number | null {
+    if (!this.available || this.completedSampleSeq === this.consumedSampleSeq) {
+      return null;
+    }
+    this.consumedSampleSeq = this.completedSampleSeq;
+    return this.lastFrameGpuMs;
   }
 
   getLastPassBreakdown(): Readonly<Record<string, number>> {
@@ -292,6 +303,9 @@ export class NullGpuTimer implements IGpuTimer {
   }
   pollResults(): void {}
   getLastFrameGpuMs(): null {
+    return null;
+  }
+  consumeLastFrameGpuMs(): null {
     return null;
   }
   getQueryLifecycleStats(): GpuQueryLifecycleStats {

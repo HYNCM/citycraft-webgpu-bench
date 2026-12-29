@@ -106,6 +106,15 @@ export function createRegisteredBuffer(
   return buffer;
 }
 
+const TEXTURE_USAGE_VERTEX_DST =
+  typeof GPUBufferUsage !== 'undefined'
+    ? GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST
+    : 0x20 | 0x08;
+const TEXTURE_USAGE_INDEX_DST =
+  typeof GPUBufferUsage !== 'undefined'
+    ? GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST
+    : 0x10 | 0x08;
+
 export function uploadMeshData(
   device: GPUDevice,
   resources: IGpuResourceRegistry,
@@ -135,7 +144,7 @@ export function uploadMeshData(
     owner,
     `${label}-vb`,
     interleaved.byteLength,
-    GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    TEXTURE_USAGE_VERTEX_DST,
     interleaved,
     counters,
   );
@@ -149,7 +158,7 @@ export function uploadMeshData(
     owner,
     `${label}-ib`,
     mesh.indices.byteLength,
-    GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+    TEXTURE_USAGE_INDEX_DST,
     mesh.indices,
     counters,
   );
@@ -286,6 +295,40 @@ const TEXTURE_USAGE_SAMPLED_DST =
     ? GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
     : 0x06;
 
+function isPowerOfTwo(n: number): boolean {
+  return n > 0 && (n & (n - 1)) === 0;
+}
+
+function downsampleRgba2x2(
+  src: Uint8Array,
+  srcW: number,
+  srcH: number,
+  dst: Uint8Array,
+): void {
+  const dstW = Math.max(1, srcW >> 1);
+  const dstH = Math.max(1, srcH >> 1);
+  for (let y = 0; y < dstH; y++) {
+    const sy0 = Math.min(srcH - 1, y * 2);
+    const sy1 = Math.min(srcH - 1, sy0 + 1);
+    const row0 = sy0 * srcW * 4;
+    const row1 = sy1 * srcW * 4;
+    const dstRow = y * dstW * 4;
+    for (let x = 0; x < dstW; x++) {
+      const sx0 = Math.min(srcW - 1, x * 2) * 4;
+      const sx1 = Math.min(srcW - 1, x * 2 + 1) * 4;
+      const p00 = row0 + sx0;
+      const p01 = row0 + sx1;
+      const p10 = row1 + sx0;
+      const p11 = row1 + sx1;
+      const d = dstRow + x * 4;
+      dst[d] = (src[p00]! + src[p01]! + src[p10]! + src[p11]!) >> 2;
+      dst[d + 1] = (src[p00 + 1]! + src[p01 + 1]! + src[p10 + 1]! + src[p11 + 1]!) >> 2;
+      dst[d + 2] = (src[p00 + 2]! + src[p01 + 2]! + src[p10 + 2]! + src[p11 + 2]!) >> 2;
+      dst[d + 3] = (src[p00 + 3]! + src[p01 + 3]! + src[p10 + 3]! + src[p11 + 3]!) >> 2;
+    }
+  }
+}
+
 function uploadRgbaTexture(
   device: GPUDevice,
   resources: IGpuResourceRegistry,
@@ -294,22 +337,59 @@ function uploadRgbaTexture(
   width: number,
   height: number,
   data: Uint8Array,
+  generateMipmaps = false,
 ): GPUTexture {
+  const canMipmap =
+    generateMipmaps &&
+    width === height &&
+    width >= 256 &&
+    isPowerOfTwo(width);
+  const mipLevelCount = canMipmap ? Math.floor(Math.log2(width)) + 1 : 1;
+
   const texture = device.createTexture({
     label,
     size: { width, height, depthOrArrayLayers: 1 },
+    mipLevelCount,
     format: 'rgba8unorm',
     usage: TEXTURE_USAGE_SAMPLED_DST,
   });
 
   device.queue.writeTexture(
-    { texture },
+    { texture, mipLevel: 0 },
     data.buffer,
     { offset: data.byteOffset, bytesPerRow: width * 4, rowsPerImage: height },
     { width, height, depthOrArrayLayers: 1 },
   );
 
-  resources.registerTexture(texture, owner, width * height * 4, label);
+  let totalBytes = width * height * 4;
+  if (mipLevelCount > 1) {
+    let curW = width;
+    let curH = height;
+    let srcBuf = data;
+    const mipScratchA = new Uint8Array((width >> 1) * (height >> 1) * 4);
+    const mipScratchB = new Uint8Array((width >> 2) * (height >> 2) * 4);
+    for (let level = 1; level < mipLevelCount; level++) {
+      const nextW = Math.max(1, curW >> 1);
+      const nextH = Math.max(1, curH >> 1);
+      const dstBuf = (level % 2 === 1 ? mipScratchA : mipScratchB).subarray(
+        0,
+        nextW * nextH * 4,
+      );
+      downsampleRgba2x2(srcBuf, curW, curH, dstBuf);
+      device.queue.writeTexture(
+        { texture, mipLevel: level },
+        dstBuf.buffer,
+        { offset: dstBuf.byteOffset, bytesPerRow: nextW * 4, rowsPerImage: nextH },
+        { width: nextW, height: nextH, depthOrArrayLayers: 1 },
+      );
+      totalBytes += nextW * nextH * 4;
+      srcBuf = dstBuf;
+      curW = nextW;
+      curH = nextH;
+    }
+  }
+
+  resources.registerTexture(texture, owner, totalBytes, label);
   return texture;
 }
 
@@ -441,15 +521,38 @@ function tileIntoBuffer(
   }
 }
 
+let cachedFacadeTile512: {
+  albedo: Uint8Array;
+  normal: Uint8Array;
+  rm: Uint8Array;
+} | null = null;
+
+function getFacadeTile512(): {
+  albedo: Uint8Array;
+  normal: Uint8Array;
+  rm: Uint8Array;
+} {
+  if (!cachedFacadeTile512) {
+    const tileBytes = 512 * 512 * 4;
+    const albedo = new Uint8Array(tileBytes);
+    const normal = new Uint8Array(tileBytes);
+    const rm = new Uint8Array(tileBytes);
+    generateFacadeTile(512, albedo, normal, rm);
+    cachedFacadeTile512 = { albedo, normal, rm };
+  }
+  return cachedFacadeTile512;
+}
+
 /**
  * Generates procedural building facade PBR textures (albedo, normal, roughness/metallic).
- * Uses fast 512x512 tile stamping + sequential single-buffer reuse for 4K (4096x4096) atlases.
+ * Uses cached 512x512 tile stamping + sequential single-buffer reuse for 4K (4096x4096) atlases.
  */
 export function createBuildingFacadeTextures(
   device: GPUDevice,
   resources: IGpuResourceRegistry,
   owner: string,
   size = 256,
+  generateMipmaps = false,
 ): {
   albedo: GPUTexture;
   normal: GPUTexture;
@@ -462,8 +565,8 @@ export function createBuildingFacadeTextures(
     const rmData = new Uint8Array(pixelCount * 4);
     generateFacadeTile(size, albedoData, normalData, rmData);
     return {
-      albedo: uploadRgbaTexture(device, resources, owner, 'proc-building-albedo', size, size, albedoData),
-      normal: uploadRgbaTexture(device, resources, owner, 'proc-building-normal', size, size, normalData),
+      albedo: uploadRgbaTexture(device, resources, owner, 'proc-building-albedo', size, size, albedoData, generateMipmaps),
+      normal: uploadRgbaTexture(device, resources, owner, 'proc-building-normal', size, size, normalData, generateMipmaps),
       roughnessMetallic: uploadRgbaTexture(
         device,
         resources,
@@ -472,17 +575,13 @@ export function createBuildingFacadeTextures(
         size,
         size,
         rmData,
+        generateMipmaps,
       ),
     };
   }
 
   const tileSize = 512;
-  const tileBytes = tileSize * tileSize * 4;
-  const tileAlbedo = new Uint8Array(tileBytes);
-  const tileNormal = new Uint8Array(tileBytes);
-  const tileRm = new Uint8Array(tileBytes);
-  generateFacadeTile(tileSize, tileAlbedo, tileNormal, tileRm);
-
+  const { albedo: tileAlbedo, normal: tileNormal, rm: tileRm } = getFacadeTile512();
   const scratch = new Uint8Array(size * size * 4);
 
   tileIntoBuffer(tileAlbedo, tileSize, scratch, size, true);
@@ -494,6 +593,7 @@ export function createBuildingFacadeTextures(
     size,
     size,
     scratch,
+    generateMipmaps,
   );
 
   tileIntoBuffer(tileNormal, tileSize, scratch, size, false);
@@ -505,6 +605,7 @@ export function createBuildingFacadeTextures(
     size,
     size,
     scratch,
+    generateMipmaps,
   );
 
   tileIntoBuffer(tileRm, tileSize, scratch, size, false);
@@ -516,6 +617,7 @@ export function createBuildingFacadeTextures(
     size,
     size,
     scratch,
+    generateMipmaps,
   );
 
   return { albedo, normal, roughnessMetallic };
@@ -529,6 +631,7 @@ export function createFoliageLeafTexture(
   resources: IGpuResourceRegistry,
   owner: string,
   size = 128,
+  generateMipmaps = false,
 ): GPUTexture {
   const data = new Uint8Array(size * size * 4);
   const half = size * 0.5;
@@ -554,7 +657,7 @@ export function createFoliageLeafTexture(
     }
   }
 
-  return uploadRgbaTexture(device, resources, owner, 'proc-foliage-leaf-mask', size, size, data);
+  return uploadRgbaTexture(device, resources, owner, 'proc-foliage-leaf-mask', size, size, data, generateMipmaps);
 }
 
 /**
@@ -565,6 +668,7 @@ export function createRoadTexture(
   resources: IGpuResourceRegistry,
   owner: string,
   size = 256,
+  generateMipmaps = false,
 ): GPUTexture {
   const data = new Uint8Array(size * size * 4);
 
@@ -598,7 +702,7 @@ export function createRoadTexture(
     }
   }
 
-  return uploadRgbaTexture(device, resources, owner, 'proc-road-asphalt', size, size, data);
+  return uploadRgbaTexture(device, resources, owner, 'proc-road-asphalt', size, size, data, generateMipmaps);
 }
 
 export function createDefaultWhiteTexture(
@@ -621,23 +725,27 @@ export function createProceduralTextureSet(
   const maxDim = device.limits?.maxTextureDimension2D ?? 8192;
   const sizes = resolveProceduralAtlasSizes(maxDim, qualityTier);
 
+  const enableMips = qualityTier === 'realistic-game';
   const building = createBuildingFacadeTextures(
     device,
     resources,
     owner,
     sizes.buildingSize,
+    enableMips,
   );
   const foliageLeafMask = createFoliageLeafTexture(
     device,
     resources,
     owner,
     sizes.foliageSize,
+    enableMips,
   );
   const roadAsphalt = createRoadTexture(
     device,
     resources,
     owner,
     sizes.roadSize,
+    enableMips,
   );
   const whiteFallback = createDefaultWhiteTexture(device, resources, owner);
 

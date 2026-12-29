@@ -176,6 +176,7 @@ export class CeilingPage {
   private readonly container: HTMLElement;
   private readonly callbacks: CeilingPageCallbacks;
   private canvasSlot: HTMLElement | null = null;
+  private lastStructuralKey = '';
 
   constructor(container: HTMLElement, callbacks: CeilingPageCallbacks) {
     this.container = container;
@@ -186,7 +187,58 @@ export class CeilingPage {
     return this.canvasSlot;
   }
 
+  private buildStructuralKey(state: AppState): string {
+    const stepCounts = Object.entries(state.ceilingLiveSteps)
+      .map(([k, v]) => `${k}:${v?.length ?? 0}`)
+      .join(',');
+    return [
+      state.webgpuAvailable ? '1' : '0',
+      state.running ? '1' : '0',
+      state.ceilingRunning ? '1' : '0',
+      state.ceilingCurrentProbeId ?? '',
+      state.ceilingProgressPct,
+      state.ceilingLogs.length,
+      stepCounts,
+      state.ceilingReport?.reportId ?? '',
+      state.selectedCeilingChartProbe,
+      state.ceilingConfig.targetFps,
+      state.ceilingConfig.qualityTier,
+      state.ceilingConfig.criterion,
+      state.ceilingConfig.maxGpuMemoryCapMb,
+      state.ceilingConfig.archetype,
+      state.ceilingConfig.probes.join(','),
+    ].join('|');
+  }
+
+  private updateLiveKpis(state: AppState): void {
+    const snap = state.latestSnapshot;
+    const setText = (id: string, val: string) => {
+      const el = this.container.querySelector(id);
+      if (el) el.textContent = val;
+    };
+    setText(
+      '#ceil-kpi-fps',
+      snap && snap.frameTimeMs > 0 ? (1000 / snap.frameTimeMs).toFixed(1) : '--',
+    );
+    setText('#ceil-kpi-frame', snap ? formatMs(snap.frameTimeMs, 1) : '--');
+    setText(
+      '#ceil-kpi-gpu',
+      snap && snap.gpuFrameMs !== null ? formatMs(snap.gpuFrameMs, 2) : '--',
+    );
+    setText(
+      '#ceil-kpi-mem',
+      snap ? formatBytes(snap.memory.estimatedGpuBytes) : '--',
+    );
+  }
+
   render(state: AppState): void {
+    const structuralKey = this.buildStructuralKey(state);
+    if (structuralKey === this.lastStructuralKey && this.container.firstElementChild) {
+      this.updateLiveKpis(state);
+      return;
+    }
+    this.lastStructuralKey = structuralKey;
+
     const dev = state.deviceReport;
     const limits = dev ? extractHardwareLimitsSummary(dev) : null;
     const cfg = state.ceilingConfig;
@@ -363,19 +415,19 @@ export class CeilingPage {
             <div class="grid-4" style="margin-top:10px;">
               <div class="kpi-card">
                 <span class="kpi-label">实时 FPS</span>
-                <span class="kpi-value tabular-nums">${snap && snap.frameTimeMs > 0 ? (1000 / snap.frameTimeMs).toFixed(1) : '--'}</span>
+                <span id="ceil-kpi-fps" class="kpi-value tabular-nums">${snap && snap.frameTimeMs > 0 ? (1000 / snap.frameTimeMs).toFixed(1) : '--'}</span>
               </div>
               <div class="kpi-card">
                 <span class="kpi-label">Frame</span>
-                <span class="kpi-value tabular-nums">${snap ? formatMs(snap.frameTimeMs, 1) : '--'}</span>
+                <span id="ceil-kpi-frame" class="kpi-value tabular-nums">${snap ? formatMs(snap.frameTimeMs, 1) : '--'}</span>
               </div>
               <div class="kpi-card">
                 <span class="kpi-label">GPU Frame</span>
-                <span class="kpi-value tabular-nums">${snap && snap.gpuFrameMs !== null ? formatMs(snap.gpuFrameMs, 2) : '--'}</span>
+                <span id="ceil-kpi-gpu" class="kpi-value tabular-nums">${snap && snap.gpuFrameMs !== null ? formatMs(snap.gpuFrameMs, 2) : '--'}</span>
               </div>
               <div class="kpi-card">
                 <span class="kpi-label">Est. GPU</span>
-                <span class="kpi-value tabular-nums">${snap ? formatBytes(snap.memory.estimatedGpuBytes) : '--'}</span>
+                <span id="ceil-kpi-mem" class="kpi-value tabular-nums">${snap ? formatBytes(snap.memory.estimatedGpuBytes) : '--'}</span>
               </div>
             </div>
           </div>

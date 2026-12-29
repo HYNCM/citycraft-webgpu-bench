@@ -46,6 +46,15 @@ export interface BuildingRendererOptions {
   qualityTier?: QualityTier;
 }
 
+const BUFFER_USAGE_UNIFORM_DST =
+  typeof GPUBufferUsage !== 'undefined'
+    ? GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+    : 0x40 | 0x08;
+const BUFFER_USAGE_STORAGE_DST =
+  typeof GPUBufferUsage !== 'undefined'
+    ? GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+    : 0x80 | 0x08;
+
 export class BuildingRenderer {
   private readonly ctx: RendererContext;
   private readonly owner = 'building-renderer';
@@ -59,6 +68,7 @@ export class BuildingRenderer {
 
   private readonly lodMeshes: GpuMeshBuffers[] = [];
   private instanceBuffer: GPUBuffer | null = null;
+  private visibleIndicesBuffer: GPUBuffer | null = null;
   private fallbackVisibleIndicesBuffer: GPUBuffer;
   private instanceCount = 0;
 
@@ -87,7 +97,7 @@ export class BuildingRenderer {
       this.owner,
       'building-pbr-uniforms',
       BUILDING_UNIFORM_FLOATS * 4,
-      GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      BUFFER_USAGE_UNIFORM_DST,
     );
 
     this.basicUniformBuffer = createRegisteredBuffer(
@@ -96,7 +106,7 @@ export class BuildingRenderer {
       this.owner,
       'building-basic-uniforms',
       BASIC_UNIFORM_FLOATS * 4,
-      GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      BUFFER_USAGE_UNIFORM_DST,
     );
 
     this.fallbackShadow = createFallbackShadowResources(
@@ -111,7 +121,7 @@ export class BuildingRenderer {
       this.owner,
       'building-fallback-visible-indices',
       16,
-      GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      BUFFER_USAGE_STORAGE_DST,
       new Uint32Array([0, 1, 2, 3]),
     );
 
@@ -287,17 +297,20 @@ export class BuildingRenderer {
 
     const lodIndex = this.selectLodIndex(options.lodTier ?? 'lod0');
     const mesh = this.lodMeshes[lodIndex] ?? this.lodMeshes[0];
+    const visBuf = options.useIndirectIndex
+      ? (this.visibleIndicesBuffer ?? this.fallbackVisibleIndicesBuffer)
+      : this.fallbackVisibleIndicesBuffer;
     shadowMap.renderInstancedMesh(
       pass,
       mesh,
       this.instanceBuffer,
-      this.fallbackVisibleIndicesBuffer,
+      visBuf,
       visibleCount,
       counters,
       {
         useIndirectIndex: options.useIndirectIndex,
         indirectDrawArgsBuffer: options.indirectDrawArgsBuffer,
-        cacheKey: 'shadow-building-inst',
+        cacheKey: options.useIndirectIndex ? 'shadow-building-indirect' : 'shadow-building-inst',
       },
     );
   }
@@ -308,6 +321,9 @@ export class BuildingRenderer {
     visibleIndicesBuffer?: GPUBuffer,
   ): void {
     this.instanceCount = store.count;
+    this.visibleIndicesBuffer = visibleIndicesBuffer ?? null;
+    this.ctx.bindGroups.invalidate('shadow-building-inst');
+    this.ctx.bindGroups.invalidate('shadow-building-indirect');
     const byteLength = Math.max(32, store.count * INSTANCE_BYTE_STRIDE);
 
     if (!this.instanceBuffer || this.instanceBuffer.size < byteLength) {
@@ -347,7 +363,10 @@ export class BuildingRenderer {
   ): void {
     this.instanceBuffer = instanceBuffer;
     this.instanceCount = count;
+    this.visibleIndicesBuffer = visibleIndicesBuffer ?? null;
     this.ctx.bindGroups.invalidate('building-instance-bg');
+    this.ctx.bindGroups.invalidate('shadow-building-inst');
+    this.ctx.bindGroups.invalidate('shadow-building-indirect');
     this.rebuildInstanceBindGroup(visibleIndicesBuffer);
   }
 

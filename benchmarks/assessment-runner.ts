@@ -754,8 +754,6 @@ export class AssessmentRunner {
   }): Promise<{ lastReport: BenchmarkReportV1 | null; verifiedScale: number | null }> {
     const { config, searchSteps, experiments, callbacks } = params;
     const archetypeId = config.primaryArchetype;
-    const targetFps = 30;
-    const budgetMs = 33.33;
     const stepSampleSec = config.mode === 'quick' ? 0.9 : Math.min(4.0, config.sampleSeconds);
     const stepWarmupSec = config.mode === 'quick' ? 0.4 : Math.min(1.5, config.warmupSeconds);
 
@@ -766,16 +764,16 @@ export class AssessmentRunner {
 
     let stepIndex = 0;
     let lastReport: BenchmarkReportV1 | null = null;
-    let bestPassingReport: BenchmarkReportV1 | null = null;
-    let bestVerifiedReport: BenchmarkReportV1 | null = null;
-    let bestPassingScale: number | null = null;
-    let firstFailingScale: number | null = null;
+    let primaryPassingReport: BenchmarkReportV1 | null = null;
+    let primaryVerifiedReport: BenchmarkReportV1 | null = null;
+    let primaryVerifiedScale: number | null = null;
 
     const runStep = async (
       scaleFactor: number,
       phase: CapacitySearchStep['phase'],
       stepTargetFps: number,
       stepBudgetMs: number,
+      isPrimaryTier: boolean,
     ): Promise<CapacitySearchStep | null> => {
       if (this.stopRequested) return null;
       const counts = scaleArchetypeCounts(archetypeId, scaleFactor);
@@ -822,8 +820,14 @@ export class AssessmentRunner {
         params.onDeviceLost();
       }
 
+      const gpuOverBudget =
+        this.deps.gpu?.timestampQuerySupported &&
+        rep.metrics.gpuFrameP95Ms !== null &&
+        rep.metrics.gpuFrameP95Ms > stepBudgetMs;
+
       const passed =
         rep.metrics.frameTimeP95Ms <= stepBudgetMs &&
+        !gpuOverBudget &&
         rep.metrics.fpsAvg > 0 &&
         sumErrors(rep.errors) === 0 &&
         stepMemLevel !== 'critical';
@@ -851,54 +855,80 @@ export class AssessmentRunner {
             ? 'memory-critical'
             : sumErrors(rep.errors) > 0
               ? 'gpu-error'
-              : `frameTimeP95Ms (${rep.metrics.frameTimeP95Ms.toFixed(2)}) > ${stepBudgetMs}`
+              : gpuOverBudget
+                ? `gpuFrameP95Ms (${rep.metrics.gpuFrameP95Ms!.toFixed(2)}) > ${stepBudgetMs}`
+                : `frameTimeP95Ms (${rep.metrics.frameTimeP95Ms.toFixed(2)}) > ${stepBudgetMs}`
           : undefined,
       };
       searchSteps.push(step);
       callbacks.onSearchStep?.(step);
-      if (passed) {
-        if (phase === 'verify-1' || phase === 'verify-2') {
-          bestVerifiedReport = rep;
+      if (passed && isPrimaryTier) {
+        if (phase === 'verify-1' || phase === 'verify-2' || phase === 'verify-3') {
+          primaryVerifiedReport = rep;
         } else {
-          bestPassingReport = rep;
+          primaryPassingReport = rep;
         }
       }
       return step;
     };
 
-    // 1. Coarse search
-    for (const scale of coarseScales.slice(0, config.maxSearchSteps)) {
-      if (this.stopRequested) break;
-      const step = await runStep(scale, 'coarse', targetFps, budgetMs);
-      if (!step) break;
-      if (step.errors.deviceLost > 0) break;
-      if (step.passed) {
-        bestPassingScale = scale;
-      } else {
-        firstFailingScale = scale;
-        break;
-      }
-    }
+    const runTierSearch = async (tierFps: 30 | 60): Promise<number | null> => {
+      const budgetMs = tierFps === 60 ? 16.67 : 33.33;
+      const isPrimary = tierFps === config.targetFps;
+      let bestPassingScale: number | null = null;
+      let firstFailingScale: number | null = null;
 
-    // 2. Optional binary refine if we have both a passing and failing bound
-    if (!this.stopRequested && bestPassingScale !== null && firstFailingScale !== null) {
-      const midScale = Number(((bestPassingScale + firstFailingScale) / 2).toFixed(2));
-      if (midScale > bestPassingScale && midScale < firstFailingScale) {
-        const refStep = await runStep(midScale, 'refine', targetFps, budgetMs);
-        if (refStep?.passed) {
-          bestPassingScale = midScale;
+      // 1. Coarse search
+      for (const scale of coarseScales.slice(0, config.maxSearchSteps)) {
+        if (this.stopRequested) break;
+        const step = await runStep(scale, 'coarse', tierFps, budgetMs, isPrimary);
+        if (!step) break;
+        if (step.errors.deviceLost > 0) break;
+        if (step.passed) {
+          bestPassingScale = scale;
+        } else {
+          firstFailingScale = scale;
+          break;
         }
       }
-    }
 
-    // 3. 3-round Candidate Verification
-    if (!this.stopRequested && bestPassingScale !== null) {
-      await runStep(bestPassingScale, 'verify-1', targetFps, budgetMs);
-      if (!this.stopRequested) {
-        await runStep(bestPassingScale, 'verify-2', targetFps, budgetMs);
+      // 2. Optional binary refine if we have both a passing and failing bound
+      if (!this.stopRequested && bestPassingScale !== null && firstFailingScale !== null) {
+        const midScale = Number(((bestPassingScale + firstFailingScale) / 2).toFixed(2));
+        if (midScale > bestPassingScale && midScale < firstFailingScale) {
+          const refStep = await runStep(midScale, 'refine', tierFps, budgetMs, isPrimary);
+          if (refStep?.passed) {
+            bestPassingScale = midScale;
+          }
+        }
       }
-      if (!this.stopRequested) {
-        await runStep(bestPassingScale, 'verify-3', targetFps, budgetMs);
+
+      // 3. 3-round Candidate Verification
+      if (!this.stopRequested && bestPassingScale !== null) {
+        await runStep(bestPassingScale, 'verify-1', tierFps, budgetMs, isPrimary);
+        if (!this.stopRequested) {
+          await runStep(bestPassingScale, 'verify-2', tierFps, budgetMs, isPrimary);
+        }
+        if (!this.stopRequested) {
+          await runStep(bestPassingScale, 'verify-3', tierFps, budgetMs, isPrimary);
+        }
+      }
+
+      if (isPrimary) {
+        primaryVerifiedScale = bestPassingScale;
+      }
+      return bestPassingScale;
+    };
+
+    if (config.targetFps === 60) {
+      await runTierSearch(60);
+      if (!this.stopRequested && config.maxSearchSteps > 1) {
+        await runTierSearch(30);
+      }
+    } else {
+      await runTierSearch(30);
+      if (!this.stopRequested && config.include60FpsSearch) {
+        await runTierSearch(60);
       }
     }
 
@@ -908,8 +938,8 @@ export class AssessmentRunner {
     }
 
     return {
-      lastReport: bestVerifiedReport ?? bestPassingReport ?? lastReport,
-      verifiedScale: bestPassingScale,
+      lastReport: primaryVerifiedReport ?? primaryPassingReport ?? lastReport,
+      verifiedScale: primaryVerifiedScale,
     };
   }
 
@@ -1090,6 +1120,7 @@ export class AssessmentRunner {
       timestampQueryAvailable: preflight.timestampQueryAvailable,
       peakGpuBytes: input.peakGpuBytes,
       memoryBudgetLevel: input.peakMemoryLevel,
+      targetFps: config.targetFps,
     });
 
     const measuredStages = stages.filter((s) => s.frameTimeP95Ms !== null);
@@ -1244,88 +1275,112 @@ export class AssessmentRunner {
     const spec = CITY_ARCHETYPES[primary];
 
     const archSteps = searchSteps.filter((s) => s.archetypeId === primary);
-    const coarseAndRefine = archSteps.filter((s) => s.phase === 'coarse' || s.phase === 'refine');
-    const hasUpperFail = coarseAndRefine.some((s) => !s.passed);
-    const passingSteps = coarseAndRefine.filter((s) => s.passed);
-    const bestPassingStep =
-      passingSteps.length > 0
-        ? passingSteps.reduce((a, b) => (b.scaleFactor > a.scaleFactor ? b : a))
+
+    const buildTierRecommendation = (
+      tierFps: 30 | 60,
+      tierSteps: CapacitySearchStep[],
+    ): FpsTierRecommendation => {
+      const budgetMs = tierFps === 60 ? 16.67 : 33.33;
+      const coarseAndRefine = tierSteps.filter((s) => s.phase === 'coarse' || s.phase === 'refine');
+      const hasUpperFail = coarseAndRefine.some((s) => !s.passed);
+      const passingSteps = coarseAndRefine.filter((s) => s.passed);
+      const bestPassingStep =
+        passingSteps.length > 0
+          ? passingSteps.reduce((a, b) => (b.scaleFactor > a.scaleFactor ? b : a))
+          : null;
+      const maxTestedScaleFactor =
+        tierSteps.length > 0
+          ? tierSteps.reduce((m, s) => Math.max(m, s.scaleFactor), 0)
+          : null;
+
+      const verify1 = tierSteps.find((s) => s.phase === 'verify-1');
+      const verify2 = tierSteps.find((s) => s.phase === 'verify-2');
+      const verify3 = tierSteps.find((s) => s.phase === 'verify-3');
+      const verifyRounds = [verify1, verify2, verify3].filter(Boolean);
+      const verify1Passed = Boolean(verify1?.passed);
+      const verify2Passed = Boolean(verify2?.passed);
+      const verifyDisagreed =
+        verifyRounds.length >= 2 &&
+        verifyRounds.some((v) => v!.passed) &&
+        verifyRounds.some((v) => !v!.passed);
+
+      const status: CapacityStatus = verifyDisagreed
+        ? 'unstable'
+        : evaluateCapacityStatus({
+            hasUpperFail,
+            verify1Passed,
+            verify2Passed,
+            bestPassingScale: bestPassingStep ? bestPassingStep.scaleFactor : null,
+            invalidated,
+          });
+
+      const measuredCounts = bestPassingStep ? bestPassingStep.counts : null;
+      const measuredStable = measuredCounts
+        ? {
+            buildings: measuredCounts.buildings,
+            trees: measuredCounts.trees,
+            roadSegments: measuredCounts.roadSegments,
+            activeVehicles: measuredCounts.vehicles,
+            visiblePedestrians: measuredCounts.pedestrians,
+            regionalTrafficAgents: measuredCounts.regionalTrafficAgents,
+            residentChunks: measuredCounts.chunks,
+            renderScale: 1.0,
+            lodPreset: spec.lodPreset,
+          }
         : null;
-    const maxTestedScaleFactor =
-      archSteps.length > 0
-        ? archSteps.reduce((m, s) => Math.max(m, s.scaleFactor), 0)
+
+      const recommendedRuntimeBudget = measuredCounts
+        ? applySafetyMargin(measuredCounts, config.safetyMarginPct, spec.lodPreset)
         : null;
 
-    const verify1 = archSteps.find((s) => s.phase === 'verify-1');
-    const verify2 = archSteps.find((s) => s.phase === 'verify-2');
-    const verify3 = archSteps.find((s) => s.phase === 'verify-3');
-    const verifyRounds = [verify1, verify2, verify3].filter(Boolean);
-    const verify1Passed = Boolean(verify1?.passed);
-    const verify2Passed = Boolean(verify2?.passed);
-    const verifyDisagreed =
-      verifyRounds.length >= 2 &&
-      verifyRounds.some((v) => v!.passed) &&
-      verifyRounds.some((v) => !v!.passed);
-
-    const status: CapacityStatus = verifyDisagreed
-      ? 'unstable'
-      : evaluateCapacityStatus({
-          hasUpperFail,
-          verify1Passed,
-          verify2Passed,
-          bestPassingScale: bestPassingStep ? bestPassingStep.scaleFactor : null,
-          invalidated,
-        });
-
-    const measuredCounts = bestPassingStep ? bestPassingStep.counts : null;
-    const measuredStable = measuredCounts
-      ? {
-          buildings: measuredCounts.buildings,
-          trees: measuredCounts.trees,
-          roadSegments: measuredCounts.roadSegments,
-          activeVehicles: measuredCounts.vehicles,
-          visiblePedestrians: measuredCounts.pedestrians,
-          regionalTrafficAgents: measuredCounts.regionalTrafficAgents,
-          residentChunks: measuredCounts.chunks,
-          renderScale: 1.0,
-          lodPreset: spec.lodPreset,
-        }
-      : null;
-
-    const recommendedRuntimeBudget = measuredCounts
-      ? applySafetyMargin(measuredCounts, config.safetyMarginPct, spec.lodPreset)
-      : null;
-
-    const target30Fps: FpsTierRecommendation = {
-      targetFps: 30,
-      frameTimeP95BudgetMs: 33.33,
-      status,
-      measuredStable,
-      recommendedRuntimeBudget,
-      maxTestedScaleFactor,
-      verifiedScaleFactor: bestPassingStep ? bestPassingStep.scaleFactor : null,
-      stopReason:
-        status === 'confirmed'
-          ? '找到上限拐点并通过候选复验'
-          : status === 'unstable'
-            ? '候选规模多轮复验结果不一致（unstable），建议降档或重测'
-            : status === 'at-least'
-              ? '所有已测档位均通过（尚未触及上限拐点或未完成多轮复验）'
-              : status === 'not-reached'
-                ? '最低测试档位未达到 30 FPS (P95 <= 33.33ms) 门槛'
-                : '测试中断或环境干扰导致容量结果无效',
+      return {
+        targetFps: tierFps,
+        frameTimeP95BudgetMs: budgetMs,
+        status,
+        measuredStable,
+        recommendedRuntimeBudget,
+        maxTestedScaleFactor,
+        verifiedScaleFactor: bestPassingStep ? bestPassingStep.scaleFactor : null,
+        stopReason:
+          status === 'confirmed'
+            ? '找到上限拐点并通过候选复验'
+            : status === 'unstable'
+              ? '候选规模多轮复验结果不一致（unstable），建议降档或重测'
+              : status === 'at-least'
+                ? '所有已测档位均通过（尚未触及上限拐点或未完成多轮复验）'
+                : status === 'not-reached'
+                  ? `最低测试档位未达到 ${tierFps} FPS (P95 <= ${budgetMs}ms) 门槛`
+                  : '测试中断或环境干扰导致容量结果无效',
+      };
     };
 
+    const steps30 = archSteps.filter((s) => s.targetFps === 30);
+    const steps60 = archSteps.filter((s) => s.targetFps === 60);
+
+    const target30Fps = buildTierRecommendation(
+      30,
+      steps30.length > 0
+        ? steps30
+        : archSteps.map((s) => ({
+            ...s,
+            targetFps: 30,
+            frameTimeP95BudgetMs: 33.33,
+            passed: s.frameTimeP95Ms <= 33.33 && s.fpsAvg > 0,
+          })),
+    );
+    const target60Fps = steps60.length > 0 ? buildTierRecommendation(60, steps60) : null;
+    const primaryTier = config.targetFps === 60 && target60Fps ? target60Fps : target30Fps;
+
     const byArchetype: Partial<Record<CityArchetypeId, FpsTierRecommendation>> = {
-      [primary]: target30Fps,
+      [primary]: primaryTier,
     };
 
     return {
       primaryArchetype: primary,
       archetypes: config.archetypes.map((id) => CITY_ARCHETYPES[id]),
-      capacityStatus: status,
+      capacityStatus: primaryTier.status,
       target30Fps,
-      target60Fps: null,
+      target60Fps,
       searchSteps,
       byArchetype,
     };

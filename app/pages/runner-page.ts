@@ -22,6 +22,8 @@ export class RunnerPage {
   private readonly container: HTMLElement;
   private readonly callbacks: RunnerPageCallbacks;
   private mounted = false;
+  private lastStagesKey = '';
+  private lastLogCount = -1;
 
   constructor(container: HTMLElement, callbacks: RunnerPageCallbacks) {
     this.container = container;
@@ -243,8 +245,12 @@ export class RunnerPage {
       progressFill.style.width = `${state.progressPct}%`;
     }
 
+    const stagesKey = state.stages
+      .map((s) => `${s.index}:${s.status}:${s.fpsAvg ?? ''}:${s.frameTimeP95Ms ?? ''}`)
+      .join('|') + `@${state.currentStageIndex}`;
     const stageListEl = this.container.querySelector('#runner-stage-list');
-    if (stageListEl) {
+    if (stageListEl && stagesKey !== this.lastStagesKey) {
+      this.lastStagesKey = stagesKey;
       stageListEl.innerHTML = state.stages
         .map((stage) => {
           const b = formatStageStatusBadge(stage.status);
@@ -337,7 +343,8 @@ export class RunnerPage {
     // Logs
     this.setText('#runner-log-count', `${state.logs.length} 条`);
     const logsEl = this.container.querySelector('#runner-logs');
-    if (logsEl) {
+    if (logsEl && state.logs.length !== this.lastLogCount) {
+      this.lastLogCount = state.logs.length;
       logsEl.innerHTML =
         state.logs.length === 0
           ? '<div style="color:var(--text-muted);">等待启动评估任务...</div>'

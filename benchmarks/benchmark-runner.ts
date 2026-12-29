@@ -251,7 +251,10 @@ export class BenchmarkRunner {
         counters.endFrame();
 
         const cpuMainMs = cpuTimer.endMainFrame();
-        const gpuFrameMs = gpuTimer.getLastFrameGpuMs();
+        const freshGpuFrameMs = gpuTimer.consumeLastFrameGpuMs
+          ? gpuTimer.consumeLastFrameGpuMs()
+          : gpuTimer.getLastFrameGpuMs();
+        const displayGpuFrameMs = gpuTimer.getLastFrameGpuMs();
         const pageHidden =
           typeof document !== 'undefined' && document.visibilityState === 'hidden';
         const isValid = frameTimeMs <= 250 && !pageHidden;
@@ -281,7 +284,7 @@ export class BenchmarkRunner {
           cpuMainMs,
           cpuCommandEncodeMs: commandEncodeMs,
           cpuSubmitCallMs: submitCallMs,
-          gpuFrameMs,
+          gpuFrameMs: freshGpuFrameMs,
           isValid,
           invalidReason,
           pausedDurationMs: pausedTotalMs,
@@ -321,7 +324,7 @@ export class BenchmarkRunner {
             frameIndex,
             frameTimeMs,
             cpuMainMs,
-            gpuFrameMs,
+            gpuFrameMs: displayGpuFrameMs,
             counters: counterSnapshot,
             memory,
             errors: errorCounts,

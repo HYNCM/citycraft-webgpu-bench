@@ -263,7 +263,7 @@ export class ChunkStreamingScenario implements BenchmarkScenario {
         visibleCount: this.visibleBuildings,
       });
       this.vegetationRenderer.renderShadow(shadowPass, this.shadowMap, ctx.counters, {
-        lodTier: 'lod0',
+        lodTier: 'lod1',
         visibleCount: this.visibleTrees,
         timeSeconds: ctx.timeSeconds,
       });

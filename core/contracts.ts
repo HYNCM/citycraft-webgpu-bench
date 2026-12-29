@@ -112,6 +112,7 @@ export interface IGpuTimer {
   ): GPURenderPassTimestampWrites | GPUComputePassTimestampWrites | undefined;
   pollResults(): void;
   getLastFrameGpuMs(): number | null;
+  consumeLastFrameGpuMs?(): number | null;
   getPassStats?(): GpuPassTimingStats[];
   getQueryLifecycleStats?(): GpuQueryLifecycleStats;
   getRawPassSamples?(): readonly GpuPassSample[];

@@ -141,6 +141,7 @@ export interface ResourceCeilingReport {
   anomalies?: AnomalyRecord[];
   resourceUsage?: {
     trackedGpuBytesPeak: number;
+    allocationProbePeakBytes?: number;
     disclaimer: string;
   };
   rawSamplesSummary?: {
@@ -630,19 +631,30 @@ export class ResourceCeilingProber {
       let totalActualMs = 0;
       let totalValidFrames = 0;
       let totalDroppedFrames = 0;
-      let peakTrackedBytes = 0;
+      let totalGpuPassSamples = 0;
+      let renderPeakBytes = 0;
+      let allocationPeakBytes = 0;
 
       for (const r of results) {
-        if (r.peakEstimatedGpuBytes > peakTrackedBytes) {
-          peakTrackedBytes = r.peakEstimatedGpuBytes;
-        }
-        if (r.kind !== 'allocation') {
+        if (r.kind === 'allocation') {
+          if (r.peakEstimatedGpuBytes > allocationPeakBytes) {
+            allocationPeakBytes = r.peakEstimatedGpuBytes;
+          }
+        } else {
+          if (r.peakEstimatedGpuBytes > renderPeakBytes) {
+            renderPeakBytes = r.peakEstimatedGpuBytes;
+          }
           anomalies.push(...detectCeilingScalingAnomalies(r.id, r.steps));
           for (const s of r.steps) {
             totalConfiguredMs += s.configuredDurationMs ?? 0;
             totalActualMs += s.actualDurationMs ?? 0;
             totalValidFrames += s.validSampleCount ?? 0;
             totalDroppedFrames += s.droppedSampleCount ?? 0;
+            if (s.gpuPassStats) {
+              for (const ps of s.gpuPassStats) {
+                totalGpuPassSamples += ps.sampleCount;
+              }
+            }
           }
         }
       }
@@ -667,14 +679,15 @@ export class ResourceCeilingProber {
         },
         anomalies,
         resourceUsage: {
-          trackedGpuBytesPeak: peakTrackedBytes,
+          trackedGpuBytesPeak: renderPeakBytes > 0 ? renderPeakBytes : allocationPeakBytes,
+          allocationProbePeakBytes: allocationPeakBytes,
           disclaimer:
-            '仅统计应用内已追踪的 WebGPU Buffer/Texture 估算占用，不等同于系统物理显存总量或操作系统剩余显存。',
+            'trackedGpuBytesPeak 统计渲染/计算场景内已追踪的 WebGPU Buffer/Texture 峰值；缓冲池探测峰值单独记录于 allocationProbePeakBytes，不等同于系统物理显存总量。',
         },
         rawSamplesSummary: {
-          available: totalValidFrames > 0,
+          available: totalValidFrames > 0 || totalGpuPassSamples > 0,
           frameSampleCount: totalValidFrames + totalDroppedFrames,
-          gpuPassSampleCount: 0,
+          gpuPassSampleCount: totalGpuPassSamples,
         },
         config: {
           ...config,

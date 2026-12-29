@@ -16,6 +16,7 @@ export interface AnalyzeBottlenecksInput {
   timestampQueryAvailable: boolean;
   peakGpuBytes: number;
   memoryBudgetLevel: MemoryBudgetLevel;
+  targetFps?: 30 | 60;
 }
 
 const GPU_BOUND_CATEGORIES: ReadonlySet<BottleneckCategory> = new Set([
@@ -74,7 +75,36 @@ export function analyzeBottlenecks(
     timestampQueryAvailable,
     peakGpuBytes,
     memoryBudgetLevel,
+    targetFps = 30,
   } = input;
+
+  const budgetMs = 1000 / targetFps;
+  const frameWarnMs = budgetMs * 0.68; // ~22.7ms @30FPS, ~11.3ms @60FPS
+  const frameGeomWarnMs = budgetMs * 0.75; // ~25ms @30FPS, ~12.5ms @60FPS
+  const gpuFragWarnMs = budgetMs * 0.30; // ~10ms @30FPS, ~5ms @60FPS
+  const gpuIntegratedWarnMs = budgetMs * 0.36; // ~12ms @30FPS, ~6ms @60FPS
+  const gpuComputeWarnMs = budgetMs * 0.24; // ~8ms @30FPS, ~4ms @60FPS
+  const cpuHighThresholdMs = Math.min(8.0, budgetMs * 0.35);
+
+  const shadowPassFindings: Array<{ stageId: string; shadowMs: number; sharePct: number }> = [];
+  if (timestampQueryAvailable) {
+    for (const st of stages) {
+      const passStats = st.report?.gpuPassStats;
+      if (!passStats || passStats.length === 0) continue;
+      const shadowStat = passStats.find((p) => p.passName === 'shadow-map');
+      const totalGpuMs = st.gpuFrameP95Ms ?? passStats.reduce((s, p) => s + p.p95Ms, 0);
+      if (shadowStat && totalGpuMs > 0 && shadowStat.p95Ms >= 3.0) {
+        const sharePct = (shadowStat.p95Ms / totalGpuMs) * 100;
+        if (sharePct >= 25) {
+          shadowPassFindings.push({
+            stageId: st.id,
+            shadowMs: shadowStat.p95Ms,
+            sharePct,
+          });
+        }
+      }
+    }
+  }
 
   const limitations: string[] = [MEMORY_API_LIMITATION];
   if (!timestampQueryAvailable) {
@@ -167,7 +197,7 @@ export function analyzeBottlenecks(
     return best;
   }, null);
 
-  const highCpuStages = measuredStages.filter((s) => (s.cpuMainP95Ms ?? 0) > 8.0);
+  const highCpuStages = measuredStages.filter((s) => (s.cpuMainP95Ms ?? 0) > cpuHighThresholdMs);
   if (highCpuStages.length > 0 || (drawExp && drawExp.supportsHypothesis)) {
     const evidence: string[] = [];
     const counterEvidence: string[] = [];
@@ -241,10 +271,10 @@ export function analyzeBottlenecks(
       : null;
 
   if (
-    (vegStage && (vegStage.frameTimeP95Ms ?? 0) > 22) ||
-    (integratedStage && (integratedStage.frameTimeP95Ms ?? 0) > 22) ||
-    (vegGpuMs !== null && vegGpuMs >= 10.0) ||
-    (integratedGpuMs !== null && integratedGpuMs >= 12.0 && (resGpuDropPct ?? 0) <= -15) ||
+    (vegStage && (vegStage.frameTimeP95Ms ?? 0) > frameWarnMs) ||
+    (integratedStage && (integratedStage.frameTimeP95Ms ?? 0) > frameWarnMs) ||
+    (vegGpuMs !== null && vegGpuMs >= gpuFragWarnMs) ||
+    (integratedGpuMs !== null && integratedGpuMs >= gpuIntegratedWarnMs && (resGpuDropPct ?? 0) <= -15) ||
     (resExp && resExp.supportsHypothesis)
   ) {
     const evidence: string[] = [];
@@ -252,16 +282,16 @@ export function analyzeBottlenecks(
     const expIds: string[] = [];
     let score = 0;
 
-    if (vegStage && ((vegStage.frameTimeP95Ms ?? 0) > 22 || (vegGpuMs ?? 0) >= 10.0)) {
+    if (vegStage && ((vegStage.frameTimeP95Ms ?? 0) > frameWarnMs || (vegGpuMs ?? 0) >= gpuFragWarnMs)) {
       evidence.push(
         `03-vegetation-density Frame P95=${vegStage.frameTimeP95Ms!.toFixed(2)} ms（CPU P95=${vegStage.cpuMainP95Ms?.toFixed(2) ?? 'N/A'} ms）`,
       );
       if (vegGpuMs !== null) {
         evidence.push(`03-vegetation-density GPU P95=${vegGpuMs.toFixed(2)} ms`);
       }
-      score += (vegGpuMs ?? 0) >= 10.0 ? 38 : 30;
+      score += (vegGpuMs ?? 0) >= gpuFragWarnMs ? 38 : 30;
     }
-    if (integratedGpuMs !== null && integratedGpuMs >= 12.0) {
+    if (integratedGpuMs !== null && integratedGpuMs >= gpuIntegratedWarnMs) {
       evidence.push(`08-integrated-city GPU P95=${integratedGpuMs.toFixed(2)} ms`);
       score += 20;
     }
@@ -316,8 +346,8 @@ export function analyzeBottlenecks(
     : null;
   if (
     buildingStage &&
-    ((buildingStage.frameTimeP95Ms ?? 0) > 25 || (buildingGpuMs ?? 0) >= 10.0) &&
-    (buildingStage.cpuMainP95Ms ?? 0) < 8.0
+    ((buildingStage.frameTimeP95Ms ?? 0) > frameGeomWarnMs || (buildingGpuMs ?? 0) >= gpuFragWarnMs) &&
+    (buildingStage.cpuMainP95Ms ?? 0) < cpuHighThresholdMs
   ) {
     const evidence: string[] = [
       `02-building-density Frame P95=${buildingStage.frameTimeP95Ms!.toFixed(2)} ms，CPU P95=${buildingStage.cpuMainP95Ms?.toFixed(2) ?? 'N/A'} ms，Triangles=${buildingStage.triangles ?? 'N/A'}`,
@@ -325,22 +355,30 @@ export function analyzeBottlenecks(
     if (buildingGpuMs !== null) {
       evidence.push(`02-building-density GPU P95=${buildingGpuMs.toFixed(2)} ms`);
     }
+    for (const sf of shadowPassFindings) {
+      evidence.push(
+        `${sf.stageId} shadow-map Pass P95=${sf.shadowMs.toFixed(2)} ms（占总 GPU ${sf.sharePct.toFixed(1)}%）`,
+      );
+    }
     const rawConf: BottleneckConfidence =
-      timestampQueryAvailable && (buildingGpuMs ?? 0) > 16.7
+      timestampQueryAvailable && (buildingGpuMs ?? 0) > budgetMs * 0.5
         ? 'high'
-        : timestampQueryAvailable && (buildingGpuMs ?? 0) >= 10.0
+        : timestampQueryAvailable && (buildingGpuMs ?? 0) >= gpuFragWarnMs
           ? 'medium'
           : 'low';
     candidates.push({
       category: 'gpu-vertex-geometry',
-      score: (buildingGpuMs ?? 0) >= 10.0 ? 52 : 42,
+      score: (buildingGpuMs ?? 0) >= gpuFragWarnMs ? 52 : 42,
       confidence: capConfidence('gpu-vertex-geometry', rawConf, timestampQueryAvailable),
-      summary: '高实例数量下的顶点变换与几何剔除负载偏高。',
+      summary: '高实例数量下的顶点变换、几何剔除或阴影 Pass 负载偏高。',
       evidence,
       counterEvidence: timestampQueryAvailable ? [] : ['缺少 GPU Timestamp，无法直接确认顶点阶段占比'],
       experimentIds: [],
       recommendations: [
         '收紧近中景 LOD 切换距离，降低高密度城区建筑顶点数。',
+        ...(shadowPassFindings.length > 0
+          ? ['限制植被/远景建筑阴影投射距离并在阴影 Pass 使用低模 LOD1/LOD2。']
+          : []),
         '确保 GPU 视锥剔除与 Indirect Compaction 处于开启状态。',
       ],
     });
@@ -352,7 +390,7 @@ export function analyzeBottlenecks(
     : null;
   if (
     vehicleStage &&
-    ((vehicleStage.frameTimeP95Ms ?? 0) > 25 || (vehicleGpuMs ?? 0) >= 8.0)
+    ((vehicleStage.frameTimeP95Ms ?? 0) > frameGeomWarnMs || (vehicleGpuMs ?? 0) >= gpuComputeWarnMs)
   ) {
     const evidence: string[] = [
       `05-vehicle-compute Frame P95=${vehicleStage.frameTimeP95Ms!.toFixed(2)} ms`,
@@ -361,7 +399,7 @@ export function analyzeBottlenecks(
       evidence.push(`05-vehicle-compute GPU P95=${vehicleGpuMs.toFixed(2)} ms`);
     }
     const rawConf: BottleneckConfidence =
-      timestampQueryAvailable && (vehicleGpuMs ?? 0) >= 8.0 ? 'medium' : 'low';
+      timestampQueryAvailable && (vehicleGpuMs ?? 0) >= gpuComputeWarnMs ? 'medium' : 'low';
     candidates.push({
       category: 'gpu-compute',
       score: 36,

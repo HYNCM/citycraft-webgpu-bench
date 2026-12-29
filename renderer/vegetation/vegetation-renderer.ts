@@ -55,6 +55,7 @@ export class VegetationRenderer {
 
   private readonly lodMeshes: GpuMeshBuffers[] = [];
   private instanceBuffer: GPUBuffer | null = null;
+  private visibleIndicesBuffer: GPUBuffer | null = null;
   private instanceCount = 0;
 
   private pipeline: GPURenderPipeline | null = null;
@@ -210,6 +211,8 @@ export class VegetationRenderer {
       visibleCount?: number;
       timeSeconds?: number;
       windStrength?: number;
+      indirectDrawArgsBuffer?: GPUBuffer;
+      useIndirectIndex?: boolean;
     } = {},
   ): void {
     if (this.disposed || !this.instanceBuffer || this.instanceCount === 0) return;
@@ -217,21 +220,26 @@ export class VegetationRenderer {
       this.instanceCount,
       options.visibleCount ?? this.instanceCount,
     );
-    if (visibleCount <= 0) return;
+    if (visibleCount <= 0 && !options.indirectDrawArgsBuffer) return;
 
-    const lodIdx = options.lodTier === 'lod2' ? 2 : options.lodTier === 'lod1' ? 1 : 0;
+    const lodIdx = options.lodTier === 'lod2' ? 2 : options.lodTier === 'lod0' ? 0 : 1;
     const mesh = this.lodMeshes[lodIdx];
+    const visBuf = options.useIndirectIndex
+      ? (this.visibleIndicesBuffer ?? this.fallbackVisibleIndicesBuffer)
+      : this.fallbackVisibleIndicesBuffer;
     shadowMap.renderInstancedMesh(
       pass,
       mesh,
       this.instanceBuffer,
-      this.fallbackVisibleIndicesBuffer,
+      visBuf,
       visibleCount,
       counters,
       {
+        useIndirectIndex: options.useIndirectIndex,
+        indirectDrawArgsBuffer: options.indirectDrawArgsBuffer,
         timeSeconds: options.timeSeconds ?? 0,
         windStrength: options.windStrength ?? 0.06,
-        cacheKey: 'shadow-veg-inst',
+        cacheKey: options.useIndirectIndex ? 'shadow-veg-indirect' : 'shadow-veg-inst',
       },
     );
   }
@@ -242,6 +250,9 @@ export class VegetationRenderer {
     visibleIndicesBuffer?: GPUBuffer,
   ): void {
     this.instanceCount = store.count;
+    this.visibleIndicesBuffer = visibleIndicesBuffer ?? null;
+    this.ctx.bindGroups.invalidate('shadow-veg-inst');
+    this.ctx.bindGroups.invalidate('shadow-veg-indirect');
     const byteLength = Math.max(32, store.count * INSTANCE_BYTE_STRIDE);
 
     if (!this.instanceBuffer || this.instanceBuffer.size < byteLength) {

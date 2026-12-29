@@ -292,7 +292,7 @@ export class VegetationDensityScenario implements BenchmarkScenario {
       this.shadowMap.updateLightCamera(this.camera.target[0], this.camera.target[2]);
       const shadowPass = this.shadowMap.beginShadowPass(ctx.encoder, ctx.gpuTimer);
       this.vegetationRenderer.renderShadow(shadowPass, this.shadowMap, ctx.counters, {
-        lodTier,
+        lodTier: 'lod1',
         visibleCount: this.cpuVisibleCount,
         timeSeconds: ctx.timeSeconds,
       });
