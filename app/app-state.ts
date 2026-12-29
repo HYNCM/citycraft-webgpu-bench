@@ -43,7 +43,8 @@ export type PageId =
   | 'capacity'
   | 'diagnosis'
   | 'report'
-  | 'settings';
+  | 'settings'
+  | 'guide';
 
 export interface LogEntry {
   time: string;

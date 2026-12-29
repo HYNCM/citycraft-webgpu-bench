@@ -36,6 +36,7 @@ import {
 import { CapacityPage } from './pages/capacity-page.js';
 import { CeilingPage } from './pages/ceiling-page.js';
 import { DiagnosisPage } from './pages/diagnosis-page.js';
+import { GuidePage } from './pages/guide-page.js';
 import { OverviewPage } from './pages/overview-page.js';
 import { ReportPage } from './pages/report-page.js';
 import { RunnerPage } from './pages/runner-page.js';
@@ -71,6 +72,7 @@ const PAGE_TITLES: Record<PageId, string> = {
   diagnosis: '瓶颈诊断',
   report: '测试报告',
   settings: '测试配置',
+  guide: '使用说明',
 };
 
 function requireElement<T extends HTMLElement>(id: string): T {
@@ -123,6 +125,7 @@ async function bootstrap(): Promise<void> {
     diagnosis: requireElement<HTMLElement>('page-diagnosis'),
     report: requireElement<HTMLElement>('page-report'),
     settings: requireElement<HTMLElement>('page-settings'),
+    guide: requireElement<HTMLElement>('page-guide'),
   };
 
   let gpuContext: GpuContext | null = null;
@@ -427,6 +430,10 @@ async function bootstrap(): Promise<void> {
     onNotify: (msg, type) => showToast(msg, type),
   });
 
+  const guidePage = new GuidePage(pageContainers.guide, {
+    onGoToPage: (page) => goToPage(page),
+  });
+
   const renderDeviceModal = (state: AppState): void => {
     deviceModalEl.classList.toggle('hidden', !state.deviceModalOpen);
     if (!state.deviceModalOpen) {
@@ -538,6 +545,9 @@ async function bootstrap(): Promise<void> {
       case 'settings':
         settingsPage.render(state);
         break;
+      case 'guide':
+        guidePage.render(state);
+        break;
     }
     syncCanvasMount(state.activePage);
   };
@@ -566,6 +576,10 @@ async function bootstrap(): Promise<void> {
 
   mobileNavToggleEl.addEventListener('click', () => {
     sidebarEl.classList.toggle('open');
+  });
+
+  document.getElementById('topbar-guide-btn')?.addEventListener('click', () => {
+    goToPage('guide');
   });
 
   deviceModalCloseEl.addEventListener('click', () => {

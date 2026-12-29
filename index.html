@@ -56,6 +56,10 @@
             <span class="nav-dot"></span>
             <span class="nav-label">测试配置</span>
           </button>
+          <button type="button" class="nav-item" data-page="guide" data-testid="nav-guide">
+            <span class="nav-dot"></span>
+            <span class="nav-label">使用说明</span>
+          </button>
         </nav>
 
         <div id="sidebar-gpu-status" class="sidebar-gpu-box" data-testid="sidebar-gpu-status">
@@ -82,11 +86,12 @@
           </div>
 
           <div class="topbar-right">
+            <button type="button" id="topbar-guide-btn" class="btn btn-ghost btn-sm" data-testid="btn-open-guide">? 使用说明</button>
             <span id="topbar-status-pill" class="status-pill status-idle" data-testid="topbar-status-pill">
               <span class="pill-dot"></span>
               <span id="topbar-status-text">待命 · Ready</span>
             </span>
-            <span class="version-chip">v1.2.0 · WebGPU Real Bench</span>
+            <span class="version-chip">v1.3.0 · WebGPU Real Bench</span>
           </div>
         </header>
 
@@ -103,6 +108,7 @@
             <section id="page-diagnosis" class="lab-page hidden" data-page="diagnosis"></section>
             <section id="page-report" class="lab-page hidden" data-page="report"></section>
             <section id="page-settings" class="lab-page hidden" data-page="settings"></section>
+            <section id="page-guide" class="lab-page hidden" data-page="guide"></section>
           </div>
         </main>
       </div>
