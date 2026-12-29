@@ -33,7 +33,9 @@ function formatCeilingStatusBadge(status: CeilingStatus | 'pending'): {
 } {
   switch (status) {
     case 'confirmed':
-      return { text: 'CONFIRMED · 实测拐点', badgeClass: 'badge badge-green' };
+      return { text: 'CAPACITY-FOUND · 实测拐点', badgeClass: 'badge badge-green' };
+    case 'unstable':
+      return { text: 'UNSTABLE · 复验波动', badgeClass: 'badge badge-yellow' };
     case 'safe-cap-reached':
       return { text: 'SAFE-CAP · 达安全上限', badgeClass: 'badge badge-cyan' };
     case 'error-stopped':
@@ -105,10 +107,15 @@ function buildScalingCurveSvg(
   const plotH = h - padT - padB;
   const budgetMs = 1000 / targetFps;
 
-  const sorted = [...steps].sort((a, b) => a.value - b.value);
+  const sorted = [...steps]
+    .filter((s) => s.frameTimeP95Ms !== null)
+    .sort((a, b) => a.value - b.value);
+  if (sorted.length === 0) {
+    return `<div class="empty-note">暂无渲染曲线数据（当前为非渲染类探测或尚无有效样本）。</div>`;
+  }
   const maxMs = Math.max(
     budgetMs * 1.25,
-    ...sorted.map((s) => Math.max(s.frameTimeP95Ms, s.gpuFrameP95Ms ?? 0)),
+    ...sorted.map((s) => Math.max(s.frameTimeP95Ms ?? 0, s.gpuFrameP95Ms ?? 0)),
   );
   const minVal = sorted[0]!.value;
   const maxVal = Math.max(minVal + 1e-6, sorted[sorted.length - 1]!.value);
@@ -118,7 +125,7 @@ function buildScalingCurveSvg(
   const toY = (ms: number) => padT + plotH - Math.min(1, Math.max(0, ms / maxMs)) * plotH;
 
   const framePts = sorted
-    .map((s) => `${toX(s.value).toFixed(1)},${toY(s.frameTimeP95Ms).toFixed(1)}`)
+    .map((s) => `${toX(s.value).toFixed(1)},${toY(s.frameTimeP95Ms ?? 0).toFixed(1)}`)
     .join(' ');
   const gpuSteps = sorted.filter((s) => s.gpuFrameP95Ms !== null);
   const gpuPts = gpuSteps
@@ -147,7 +154,7 @@ function buildScalingCurveSvg(
       ${sorted
         .map((s) => {
           const cx = toX(s.value).toFixed(1);
-          const cy = toY(s.frameTimeP95Ms).toFixed(1);
+          const cy = toY(s.frameTimeP95Ms ?? 0).toFixed(1);
           const dotColor = s.passed ? '#5d9cff' : '#ff727c';
           return `<circle cx="${cx}" cy="${cy}" r="3.5" fill="${dotColor}" />`;
         })
@@ -478,15 +485,15 @@ export class CeilingPage {
                         (s) => `
                   <tr>
                     <td>${s.stepIndex}</td>
-                    <td><span class="badge">${s.phase === 'exponential' ? '指数递增' : '二分细化'}</span></td>
+                    <td><span class="badge">${s.phase === 'exponential' ? '指数递增' : s.phase === 'verify' ? '复验轮' : '二分细化'}</span></td>
                     <td class="num">${escapeHtml(s.displayValue)}</td>
-                    <td class="num">${s.fpsAvg > 0 ? s.fpsAvg.toFixed(1) : '--'}</td>
-                    <td class="num">${s.frameTimeP95Ms > 0 ? formatMs(s.frameTimeP95Ms) : '--'}</td>
-                    <td class="num">${s.cpuMainP95Ms > 0 ? formatMs(s.cpuMainP95Ms) : '--'}</td>
+                    <td class="num">${s.fpsAvg !== null && s.fpsAvg > 0 ? s.fpsAvg.toFixed(1) : 'N/A'}</td>
+                    <td class="num">${s.frameTimeP95Ms !== null && s.frameTimeP95Ms > 0 ? formatMs(s.frameTimeP95Ms) : 'N/A'}</td>
+                    <td class="num">${s.cpuMainP95Ms !== null && s.cpuMainP95Ms > 0 ? formatMs(s.cpuMainP95Ms) : 'N/A'}</td>
                     <td class="num">${s.gpuFrameP95Ms !== null ? formatMs(s.gpuFrameP95Ms) : 'N/A'}</td>
                     <td class="num">${formatBytes(s.estimatedGpuBytes)}</td>
                     <td><span class="badge ${s.passed ? 'badge-green' : 'badge-red'}">${s.passed ? 'PASS' : 'FAIL'}</span></td>
-                    <td>${s.stopReason ? escapeHtml(s.stopReason) : '--'}</td>
+                    <td>${s.stopReason ? escapeHtml(s.stopReason) : s.notApplicableReason ? escapeHtml(s.notApplicableReason) : '--'}</td>
                   </tr>`,
                       )
                       .join('')
@@ -495,8 +502,22 @@ export class CeilingPage {
           </table>
         </div>
         <div class="notice" style="margin-top:14px;">
-          安全说明：<code>max-gpu-buffer-pool</code> 使用标准 <code>device.pushErrorScope('out-of-memory')</code> 在您设定的安全上限内逐块验证可分配 Storage Buffer 余量，并在结束后立即销毁全部测试 Buffer（不等同于系统真实物理显存总量）。
+          安全说明：<code>max-gpu-buffer-pool</code> 使用标准 <code>device.pushErrorScope('out-of-memory')</code> 在您设定的安全上限内逐块验证可分配 Storage Buffer 余量，并在结束后立即销毁全部测试 Buffer（仅统计应用内 <code>Tracked GPU Resource Bytes</code>，不等同于系统物理显存总量）。
         </div>
+        ${
+          report?.environment && report.environment.validation.status !== 'valid'
+            ? `<div class="notice" style="margin-top:10px; border-color:rgba(243,201,105,0.4);">
+                环境校验 (<code>${escapeHtml(report.environment.validation.status.toUpperCase())}</code>)：${report.environment.validation.issues.map((i) => escapeHtml(i.message)).join('；')}
+              </div>`
+            : ''
+        }
+        ${
+          report?.anomalies && report.anomalies.length > 0
+            ? `<div class="notice" style="margin-top:10px; border-color:rgba(255,114,124,0.4);">
+                异常检测 (${report.anomalies.length} 项)：${report.anomalies.map((a) => escapeHtml(a.message)).join('；')}
+              </div>`
+            : ''
+        }
       </div>
     `;
 

@@ -4,16 +4,25 @@ import {
   BenchmarkRunner,
   type BenchmarkRunnerDeps,
 } from './benchmark-runner.js';
+import {
+  buildEnvironmentReport,
+  type EnvironmentReport,
+} from '../core/environment-profiler.js';
 import type {
+  AnomalyRecord,
   DeviceReport,
   ErrorCounts,
+  GpuPassTimingStats,
   MemoryBudgetLevel,
   MetricsSnapshot,
   QualityTier,
   ScenarioId,
+  ScenarioKind,
   ScenarioRunConfig,
+  V13CapacityStatus,
   WorkloadCounts,
 } from '../data/schemas/types.js';
+import { detectCeilingScalingAnomalies } from '../metrics/anomaly-detector.js';
 
 export type CeilingProbeId =
   | 'max-buildings'
@@ -30,7 +39,8 @@ export type CeilingStatus =
   | 'safe-cap-reached'
   | 'error-stopped'
   | 'not-reached'
-  | 'aborted';
+  | 'aborted'
+  | 'unstable';
 
 export interface CeilingProbeConfig {
   targetFps: 30 | 60;
@@ -44,6 +54,7 @@ export interface CeilingProbeConfig {
   warmupSeconds: number;
   sampleSeconds: number;
   binaryRefineSteps: number;
+  verificationRounds?: number;
   stepCooldownMs?: number;
   probes: CeilingProbeId[];
 }
@@ -63,23 +74,41 @@ export interface HardwareLimitsSummary {
 
 export interface CeilingStepMeasurement {
   stepIndex: number;
-  phase: 'exponential' | 'binary-refine';
+  phase: 'exponential' | 'binary-refine' | 'verify';
   value: number;
   displayValue: string;
-  fpsAvg: number;
-  frameTimeP95Ms: number;
-  cpuMainP95Ms: number;
+  fpsAvg: number | null;
+  frameTimeP50Ms?: number | null;
+  frameTimeP95Ms: number | null;
+  frameTimeP99Ms?: number | null;
+  cpuMainP95Ms: number | null;
   gpuFrameP95Ms: number | null;
   estimatedGpuBytes: number;
+  validSampleCount?: number;
+  droppedSampleCount?: number;
+  actualDurationMs?: number;
+  configuredDurationMs?: number;
+  notApplicableReason?: string | null;
+  gpuPassStats?: GpuPassTimingStats[];
   passed: boolean;
   stopReason: string | null;
 }
 
+export interface CeilingCandidateVerification {
+  roundsConfigured: number;
+  roundsCompleted: number;
+  passedRounds: number;
+  p95VariancePct: number | null;
+  status: 'verified' | 'unstable' | 'skipped';
+}
+
 export interface CeilingProbeResult {
   id: CeilingProbeId;
+  kind: ScenarioKind;
   title: string;
   unit: string;
   status: CeilingStatus;
+  v13Status: V13CapacityStatus;
   measuredMax: number | null;
   recommendedSafe: number | null;
   safeCap: number;
@@ -88,18 +117,37 @@ export interface CeilingProbeResult {
   peakFrameP95Ms: number | null;
   peakCpuP95Ms: number | null;
   peakEstimatedGpuBytes: number;
+  verification?: CeilingCandidateVerification;
   steps: CeilingStepMeasurement[];
   summary: string;
 }
 
 export interface ResourceCeilingReport {
-  schemaVersion: '1.2.0';
+  schemaVersion: '1.2.0' | '1.3.0';
   reportId: string;
   timestamp: string;
   durationMs: number;
   status: 'completed' | 'aborted';
   isRealMeasurement: true;
   deviceReport: DeviceReport;
+  environment?: EnvironmentReport;
+  timingIntegrity?: {
+    configuredDurationMs: number;
+    actualDurationMs: number;
+    totalValidFrames: number;
+    totalDroppedFrames: number;
+    minValidFramesMet: boolean;
+  };
+  anomalies?: AnomalyRecord[];
+  resourceUsage?: {
+    trackedGpuBytesPeak: number;
+    disclaimer: string;
+  };
+  rawSamplesSummary?: {
+    available: boolean;
+    frameSampleCount: number;
+    gpuPassSampleCount: number;
+  };
   config: CeilingProbeConfig;
   hardwareLimits: HardwareLimitsSummary;
   results: CeilingProbeResult[];
@@ -115,6 +163,7 @@ export interface CeilingProbeCallbacks {
 
 export interface CeilingProbeMeta {
   id: CeilingProbeId;
+  kind: ScenarioKind;
   title: string;
   unit: string;
   description: string;
@@ -123,36 +172,42 @@ export interface CeilingProbeMeta {
 export const CEILING_PROBE_META: Record<CeilingProbeId, CeilingProbeMeta> = {
   'max-buildings': {
     id: 'max-buildings',
+    kind: 'render',
     title: '最大建筑实例上限',
     unit: '栋',
     description: '指数递增建筑实例数（PBR + GPU Compaction），探测几何与像素渲染上限。',
   },
   'max-trees': {
     id: 'max-trees',
+    kind: 'render',
     title: '最大植被实例上限',
     unit: '株',
     description: '指数递增 Alpha-Cutout 树木实例数，探测植被 Overdraw 与剔除上限。',
   },
   'max-draw-calls': {
     id: 'max-draw-calls',
+    kind: 'render',
     title: '最大 Draw Call 上限',
     unit: 'Draws',
     description: '指数递增逐帧 Draw Call 与 BindGroup 切换次数，探测 CPU 提交上限。',
   },
   'max-compute-agents': {
     id: 'max-compute-agents',
+    kind: 'compute',
     title: '最大 GPU Compute 代理上限',
     unit: '辆',
     description: '指数递增 WGSL Compute 车辆代理数，探测 Storage Buffer 计算与渲染上限。',
   },
   'max-city-scale': {
     id: 'max-city-scale',
+    kind: 'integrated',
     title: '综合城市场景极限倍率',
     unit: '×',
     description: '按所选城市原型同步倍增建筑/植被/车辆/行人，探测综合城市承载极限。',
   },
   'max-gpu-buffer-pool': {
     id: 'max-gpu-buffer-pool',
+    kind: 'allocation',
     title: '安全可分配 GPU Buffer 上限',
     unit: 'MB',
     description: '在安全上限与 out-of-memory ErrorScope 保护下逐块探测可用显存池余量，结束后立即释放。',
@@ -180,6 +235,7 @@ export const DEFAULT_CEILING_CONFIG: CeilingProbeConfig = {
   warmupSeconds: 0.35,
   sampleSeconds: 0.9,
   binaryRefineSteps: 3,
+  verificationRounds: 3,
   stepCooldownMs: 160,
   probes: [...ALL_CEILING_PROBES],
 };
@@ -474,7 +530,7 @@ export function loadLatestCeilingReport(): ResourceCeilingReport | null {
     const parsed = JSON.parse(raw) as Partial<ResourceCeilingReport>;
     if (
       parsed &&
-      parsed.schemaVersion === '1.2.0' &&
+      (parsed.schemaVersion === '1.2.0' || parsed.schemaVersion === '1.3.0') &&
       parsed.isRealMeasurement === true &&
       Array.isArray(parsed.results)
     ) {
@@ -566,14 +622,60 @@ export class ResourceCeilingProber {
         );
       }
 
+      const environment = buildEnvironmentReport(this.deps.gpu.deviceReport, {
+        deviceLost: this.deps.errors.isDeviceLost(),
+      });
+      const anomalies: AnomalyRecord[] = [];
+      let totalConfiguredMs = 0;
+      let totalActualMs = 0;
+      let totalValidFrames = 0;
+      let totalDroppedFrames = 0;
+      let peakTrackedBytes = 0;
+
+      for (const r of results) {
+        if (r.peakEstimatedGpuBytes > peakTrackedBytes) {
+          peakTrackedBytes = r.peakEstimatedGpuBytes;
+        }
+        if (r.kind !== 'allocation') {
+          anomalies.push(...detectCeilingScalingAnomalies(r.id, r.steps));
+          for (const s of r.steps) {
+            totalConfiguredMs += s.configuredDurationMs ?? 0;
+            totalActualMs += s.actualDurationMs ?? 0;
+            totalValidFrames += s.validSampleCount ?? 0;
+            totalDroppedFrames += s.droppedSampleCount ?? 0;
+          }
+        }
+      }
+
       const report: ResourceCeilingReport = {
-        schemaVersion: '1.2.0',
+        schemaVersion: '1.3.0',
         reportId: createReportId(),
         timestamp: new Date().toISOString(),
         durationMs: Math.max(0, performance.now() - startMs),
         status: this.stopRequested ? 'aborted' : 'completed',
         isRealMeasurement: true,
         deviceReport: this.deps.gpu.deviceReport,
+        environment,
+        timingIntegrity: {
+          configuredDurationMs: totalConfiguredMs,
+          actualDurationMs: totalActualMs,
+          totalValidFrames,
+          totalDroppedFrames,
+          minValidFramesMet:
+            totalValidFrames > 0 ||
+            results.every((r) => r.kind === 'allocation'),
+        },
+        anomalies,
+        resourceUsage: {
+          trackedGpuBytesPeak: peakTrackedBytes,
+          disclaimer:
+            '仅统计应用内已追踪的 WebGPU Buffer/Texture 估算占用，不等同于系统物理显存总量或操作系统剩余显存。',
+        },
+        rawSamplesSummary: {
+          available: totalValidFrames > 0,
+          frameSampleCount: totalValidFrames + totalDroppedFrames,
+          gpuPassSampleCount: 0,
+        },
         config: {
           ...config,
           resolution: [config.resolution[0], config.resolution[1]],
@@ -745,10 +847,19 @@ export class ResourceCeilingProber {
           value,
           displayValue: formatProbeValue(probeId, value),
           fpsAvg: rep.metrics.fpsAvg,
+          frameTimeP50Ms: rep.metrics.frameTimeP50Ms,
           frameTimeP95Ms: rep.metrics.frameTimeP95Ms,
+          frameTimeP99Ms: rep.metrics.frameTimeP99Ms,
           cpuMainP95Ms: rep.metrics.cpuMainP95Ms,
           gpuFrameP95Ms: rep.metrics.gpuFrameP95Ms,
           estimatedGpuBytes: Math.max(stepPeakBytes, rep.metrics.estimatedGpuBytes),
+          validSampleCount: rep.phaseTiming?.validSampleCount ?? 0,
+          droppedSampleCount: rep.phaseTiming?.droppedSampleCount ?? 0,
+          actualDurationMs: rep.phaseTiming?.actualDurationMs ?? 0,
+          configuredDurationMs:
+            rep.phaseTiming?.configuredDurationMs ?? runCfg.durationSeconds * 1000,
+          notApplicableReason: null,
+          ...(rep.gpuPassStats ? { gpuPassStats: rep.gpuPassStats } : {}),
           passed: evalRes.passed,
           stopReason: evalRes.stopReason,
         };
@@ -757,10 +868,16 @@ export class ResourceCeilingProber {
         callbacks.onStepComplete?.(probeId, step);
 
         if (evalRes.passed) {
-          if (peakFrameP95Ms === null || step.frameTimeP95Ms > peakFrameP95Ms) {
+          if (
+            peakFrameP95Ms === null ||
+            (step.frameTimeP95Ms !== null && step.frameTimeP95Ms > peakFrameP95Ms)
+          ) {
             peakFrameP95Ms = step.frameTimeP95Ms;
           }
-          if (peakCpuP95Ms === null || step.cpuMainP95Ms > peakCpuP95Ms) {
+          if (
+            peakCpuP95Ms === null ||
+            (step.cpuMainP95Ms !== null && step.cpuMainP95Ms > peakCpuP95Ms)
+          ) {
             peakCpuP95Ms = step.cpuMainP95Ms;
           }
           if (
@@ -863,20 +980,75 @@ export class ResourceCeilingProber {
       }
     }
 
+    // 3. Candidate Verification (default 3 rounds when boundary found)
+    const verifyRounds = config.verificationRounds ?? 3;
+    let verification: CeilingCandidateVerification = {
+      roundsConfigured: verifyRounds,
+      roundsCompleted: 0,
+      passedRounds: 0,
+      p95VariancePct: null,
+      status: 'skipped',
+    };
+
+    if (
+      !this.stopRequested &&
+      !hitError &&
+      lastPassValue !== null &&
+      firstFailValue !== null &&
+      verifyRounds > 0
+    ) {
+      const verifyP95s: number[] = [];
+      for (let v = 0; v < verifyRounds; v++) {
+        if (this.stopRequested) break;
+        const vStep = await executeValue(lastPassValue, 'verify');
+        if (!vStep) break;
+        verification.roundsCompleted++;
+        if (vStep.passed) {
+          verification.passedRounds++;
+        }
+        const metricMs = vStep.gpuFrameP95Ms ?? vStep.frameTimeP95Ms;
+        if (metricMs !== null && metricMs > 0) {
+          verifyP95s.push(metricMs);
+        }
+      }
+      if (verifyP95s.length >= 2) {
+        const minV = Math.min(...verifyP95s);
+        const maxV = Math.max(...verifyP95s);
+        verification.p95VariancePct =
+          minV > 0 ? ((maxV - minV) / minV) * 100 : 0;
+      }
+      const isUnstable =
+        verification.roundsCompleted > 0 &&
+        (verification.passedRounds < verification.roundsCompleted ||
+          (verification.p95VariancePct !== null && verification.p95VariancePct > 35));
+      verification.status = isUnstable ? 'unstable' : 'verified';
+    }
+
     let status: CeilingStatus;
+    let v13Status: V13CapacityStatus;
     if (this.stopRequested) {
       status = 'aborted';
+      v13Status = 'incomplete';
     } else if (lastPassValue === null) {
       status = hitError ? 'error-stopped' : 'not-reached';
+      v13Status = hitError ? 'invalid' : 'invalid';
     } else if (firstFailValue !== null) {
-      status = hitError && steps.every((s) => s.passed || s.stopReason !== null)
-        ? 'confirmed'
-        : 'confirmed';
-      if (hitError && steps.find((s) => s.value === firstFailValue)?.stopReason?.includes('error')) {
+      if (verification.status === 'unstable') {
+        status = 'unstable';
+        v13Status = 'unstable';
+      } else if (
+        hitError &&
+        steps.find((s) => s.value === firstFailValue)?.stopReason?.includes('error')
+      ) {
         status = 'error-stopped';
+        v13Status = 'resource-cap-reached';
+      } else {
+        status = 'confirmed';
+        v13Status = 'capacity-found';
       }
     } else {
       status = 'safe-cap-reached';
+      v13Status = 'safe-cap-reached';
     }
 
     const recommendedSafe =
@@ -887,19 +1059,23 @@ export class ResourceCeilingProber {
     const summary =
       status === 'confirmed'
         ? `实测上限 ${formatValueWithUnit(probeId, lastPassValue!)}（推荐安全预算 ${formatValueWithUnit(probeId, recommendedSafe!)}，首败点 ${formatValueWithUnit(probeId, firstFailValue!)}）`
-        : status === 'safe-cap-reached'
-          ? `达到安全探测上限 ${formatValueWithUnit(probeId, lastPassValue!)} 仍通过（未触发性能拐点）`
-          : status === 'error-stopped' && lastPassValue !== null
-            ? `在 ${formatValueWithUnit(probeId, firstFailValue!)} 触及资源/设备错误，稳定上限 ${formatValueWithUnit(probeId, lastPassValue)}`
-            : status === 'aborted'
-              ? '探测已被用户中止'
-              : `最低探测档位 (${formatValueWithUnit(probeId, spec.startValue)}) 即未达目标门槛`;
+        : status === 'unstable'
+          ? `候选值 ${formatValueWithUnit(probeId, lastPassValue!)} 复验不稳定（${verification.passedRounds}/${verification.roundsCompleted} 轮通过），需降档或重测`
+          : status === 'safe-cap-reached'
+            ? `达到安全探测上限 ${formatValueWithUnit(probeId, lastPassValue!)} 仍通过（未触发性能拐点）`
+            : status === 'error-stopped' && lastPassValue !== null
+              ? `在 ${formatValueWithUnit(probeId, firstFailValue!)} 触及资源/设备错误，稳定上限 ${formatValueWithUnit(probeId, lastPassValue)}`
+              : status === 'aborted'
+                ? '探测已被用户中止'
+                : `最低探测档位 (${formatValueWithUnit(probeId, spec.startValue)}) 即未达目标门槛`;
 
     return {
       id: probeId,
+      kind: meta.kind,
       title: meta.title,
       unit: meta.unit,
       status,
+      v13Status,
       measuredMax: lastPassValue,
       recommendedSafe,
       safeCap: spec.safeCap,
@@ -908,6 +1084,7 @@ export class ResourceCeilingProber {
       peakFrameP95Ms,
       peakCpuP95Ms,
       peakEstimatedGpuBytes,
+      verification,
       steps,
       summary,
     };
@@ -988,11 +1165,12 @@ export class ResourceCeilingProber {
             phase: 'exponential',
             value: failMb,
             displayValue: `${failMb} MB`,
-            fpsAvg: 0,
-            frameTimeP95Ms: 0,
-            cpuMainP95Ms: 0,
+            fpsAvg: null,
+            frameTimeP95Ms: null,
+            cpuMainP95Ms: null,
             gpuFrameP95Ms: null,
             estimatedGpuBytes: failMb * 1024 * 1024,
+            notApplicableReason: 'allocation-probe-no-render-loop',
             passed: false,
             stopReason: errorReason,
           };
@@ -1010,11 +1188,12 @@ export class ResourceCeilingProber {
           phase: 'exponential',
           value: totalMb,
           displayValue: `${totalMb} MB`,
-          fpsAvg: 0,
-          frameTimeP95Ms: 0,
-          cpuMainP95Ms: 0,
+          fpsAvg: null,
+          frameTimeP95Ms: null,
+          cpuMainP95Ms: null,
           gpuFrameP95Ms: null,
           estimatedGpuBytes: totalMb * 1024 * 1024,
+          notApplicableReason: 'allocation-probe-no-render-loop',
           passed: true,
           stopReason: null,
         };
@@ -1039,6 +1218,14 @@ export class ResourceCeilingProber {
           : 'error-stopped'
         : 'safe-cap-reached';
 
+    const v13Status: V13CapacityStatus = this.stopRequested
+      ? 'incomplete'
+      : oomTriggered
+        ? totalMb > 0
+          ? 'capacity-found'
+          : 'invalid'
+        : 'resource-cap-reached';
+
     const recommendedSafe =
       totalMb > 0 ? applySafeDiscount('max-gpu-buffer-pool', totalMb, config.safetyMarginPct) : null;
 
@@ -1053,9 +1240,11 @@ export class ResourceCeilingProber {
 
     return {
       id: 'max-gpu-buffer-pool',
+      kind: meta.kind,
       title: meta.title,
       unit: meta.unit,
       status,
+      v13Status,
       measuredMax: totalMb > 0 ? totalMb : null,
       recommendedSafe,
       safeCap: capMb,

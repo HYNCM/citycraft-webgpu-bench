@@ -741,6 +741,8 @@ export function formatCapacityStatusPill(status: CapacityStatus): {
   switch (status) {
     case 'confirmed':
       return { text: 'CONFIRMED · 已收敛确认', badgeClass: 'badge badge-green' };
+    case 'unstable':
+      return { text: 'UNSTABLE · 复验波动', badgeClass: 'badge badge-yellow' };
     case 'at-least':
       return { text: 'AT-LEAST · 达到测试上限', badgeClass: 'badge badge-cyan' };
     case 'not-reached':

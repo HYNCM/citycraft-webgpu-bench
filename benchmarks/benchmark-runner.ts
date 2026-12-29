@@ -163,6 +163,7 @@ export class BenchmarkRunner {
 
       const startMs = performance.now();
       sampler.start(startMs);
+      cpuTimer.startLongTaskObserver();
 
       let prevPhase: SamplerPhase = sampler.getPhase();
       callbacks.onPhaseChange?.(prevPhase, 0);
@@ -234,21 +235,31 @@ export class BenchmarkRunner {
           gpuTimer,
         };
 
+        cpuTimer.beginCommandEncode();
         scenario.update(frameCtx);
         scenario.render(frameCtx);
+        const commandEncodeMs = cpuTimer.endCommandEncode();
 
         gpuTimer.endFrame(encoder);
         counters.recordCommandBuffer();
 
-        cpuTimer.beginEncodeAndSubmit();
+        cpuTimer.beginSubmitCall();
         this.deps.gpu.device.queue.submit([encoder.finish()]);
-        cpuTimer.endEncodeAndSubmit();
+        const submitCallMs = cpuTimer.endSubmitCall();
 
         gpuTimer.pollResults();
         counters.endFrame();
 
         const cpuMainMs = cpuTimer.endMainFrame();
         const gpuFrameMs = gpuTimer.getLastFrameGpuMs();
+        const pageHidden =
+          typeof document !== 'undefined' && document.visibilityState === 'hidden';
+        const isValid = frameTimeMs <= 250 && !pageHidden;
+        const invalidReason = pageHidden
+          ? 'visibility-hidden'
+          : frameTimeMs > 250
+            ? 'frame-interval-over-250ms'
+            : undefined;
         const rawMemory = this.deps.resources.getMemorySnapshot();
         const memory = buildMemorySnapshot({
           gpuBufferBytes: rawMemory.gpuBufferBytes,
@@ -265,9 +276,15 @@ export class BenchmarkRunner {
 
         const nextPhase = sampler.recordFrame({
           nowMs: effectiveNowMs,
+          frameId: frameIndex,
           frameTimeMs,
           cpuMainMs,
+          cpuCommandEncodeMs: commandEncodeMs,
+          cpuSubmitCallMs: submitCallMs,
           gpuFrameMs,
+          isValid,
+          invalidReason,
+          pausedDurationMs: pausedTotalMs,
           counters: counterSnapshot,
           memory,
           errors: errorCounts,
@@ -283,6 +300,10 @@ export class BenchmarkRunner {
             config,
             workload,
             repeatResult,
+            cpuSnapshot: cpuTimer.getSnapshot(),
+            gpuPassStats: gpuTimer.getPassStats?.(),
+            gpuQueryStats: gpuTimer.getQueryLifecycleStats?.(),
+            gpuPassSamples: gpuTimer.getRawPassSamples?.(),
           });
           reports.push(report);
           callbacks.onRepeatComplete?.(report, repeatResult);
@@ -328,6 +349,10 @@ export class BenchmarkRunner {
             config,
             workload,
             repeatResult,
+            cpuSnapshot: cpuTimer.getSnapshot(),
+            gpuPassStats: gpuTimer.getPassStats?.(),
+            gpuQueryStats: gpuTimer.getQueryLifecycleStats?.(),
+            gpuPassSamples: gpuTimer.getRawPassSamples?.(),
           });
           reports.push(report);
           callbacks.onRepeatComplete?.(report, repeatResult);
@@ -341,6 +366,7 @@ export class BenchmarkRunner {
         aborted: this.stopRequested,
       };
     } finally {
+      cpuTimer.stopLongTaskObserver();
       callbacks.signal?.removeEventListener('abort', onAbort);
       try {
         scenario.dispose();

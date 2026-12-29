@@ -15,7 +15,18 @@ export {
   type GpuContextOptions,
 } from './gpu-context.js';
 export { GpuErrorMonitor } from './gpu-error-monitor.js';
-export { GpuResourceRegistry } from './gpu-resource-registry.js';
+export {
+  GpuResourceRegistry,
+  inferResourceCategory,
+  type TrackedResourceSummary,
+} from './gpu-resource-registry.js';
+export {
+  buildEnvironmentReport,
+  validateEnvironment,
+  type BuildEnvironmentReportOptions,
+  type EnvironmentReport,
+  type EnvironmentValidationIssue,
+} from './environment-profiler.js';
 export {
   GpuBufferPool,
   nextPowerOfTwo,

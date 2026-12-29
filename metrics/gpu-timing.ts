@@ -1,4 +1,9 @@
 import type { IGpuTimer } from '../core/contracts.js';
+import type {
+  GpuPassSample,
+  GpuPassTimingStats,
+  GpuQueryLifecycleStats,
+} from '../data/schemas/types.js';
 
 const READBACK_RING_SLOTS = 4;
 const MAX_PASSES_PER_FRAME = 16;
@@ -6,6 +11,7 @@ const QUERIES_PER_PASS = 2;
 const MAX_QUERIES_PER_FRAME = MAX_PASSES_PER_FRAME * QUERIES_PER_PASS;
 const QUERY_BYTE_SIZE = 8;
 const RESOLVE_BUFFER_SIZE = MAX_QUERIES_PER_FRAME * QUERY_BYTE_SIZE;
+const MAX_PASS_SAMPLES = 2000;
 
 type SlotState = 'idle' | 'pending-map' | 'mapping';
 
@@ -32,6 +38,13 @@ export class WebGpuTimer implements IGpuTimer {
   private ringHead = 0;
   private lastFrameGpuMs: number | null = null;
   private lastPassBreakdown: Record<string, number> = {};
+  private readonly passSamplesMap = new Map<string, number[]>();
+  private readonly rawPassSamples: GpuPassSample[] = [];
+  private sampleSeq = 0;
+  private resolvedCount = 0;
+  private validSampleCount = 0;
+  private droppedRingFullCount = 0;
+  private readbackErrorCount = 0;
   private disposed = false;
 
   constructor(device: GPUDevice) {
@@ -110,6 +123,7 @@ export class WebGpuTimer implements IGpuTimer {
     const slot = this.slots[this.ringHead];
     if (!slot || slot.state !== 'idle') {
       // All ring slots busy; drop this frame's GPU timestamp sample rather than blocking.
+      this.droppedRingFullCount++;
       return;
     }
 
@@ -118,6 +132,7 @@ export class WebGpuTimer implements IGpuTimer {
     encoder.resolveQuerySet(this.querySet, 0, queryCount, this.resolveBuffer, 0);
     encoder.copyBufferToBuffer(this.resolveBuffer, 0, slot.buffer, 0, byteSize);
 
+    this.resolvedCount++;
     slot.queryCount = queryCount;
     slot.state = 'pending-map';
     this.ringHead = (this.ringHead + 1) % READBACK_RING_SLOTS;
@@ -156,7 +171,7 @@ export class WebGpuTimer implements IGpuTimer {
           }
 
           const mapped = slot.buffer.getMappedRange(0, queryCount * QUERY_BYTE_SIZE);
-          const timestamps = new BigInt64Array(mapped);
+          const timestamps = new BigUint64Array(mapped);
 
           let totalMs = 0;
           const breakdown: Record<string, number> = {};
@@ -165,12 +180,33 @@ export class WebGpuTimer implements IGpuTimer {
           for (let p = 0; p < passCount; p++) {
             const startNs = timestamps[p * 2];
             const endNs = timestamps[p * 2 + 1];
-            const deltaNs = endNs >= startNs ? Number(endNs - startNs) : 0;
+            const queryValid = endNs >= startNs;
+            const deltaNs = queryValid ? Number(endNs - startNs) : 0;
             const ms = deltaNs / 1_000_000;
-            if (Number.isFinite(ms) && ms >= 0) {
+            const name = passNamesSnapshot[p] ?? `pass-${p}`;
+            const validMs = queryValid && Number.isFinite(ms) && ms >= 0;
+
+            if (validMs) {
               totalMs += ms;
-              const name = passNamesSnapshot[p] ?? `pass-${p}`;
               breakdown[name] = (breakdown[name] ?? 0) + ms;
+              this.validSampleCount++;
+              let list = this.passSamplesMap.get(name);
+              if (!list) {
+                list = [];
+                this.passSamplesMap.set(name, list);
+              }
+              if (list.length < MAX_PASS_SAMPLES) {
+                list.push(ms);
+              }
+            }
+            if (this.rawPassSamples.length < MAX_PASS_SAMPLES) {
+              this.rawPassSamples.push({
+                sampleId: this.sampleSeq++,
+                passName: name,
+                durationMs: validMs ? ms : null,
+                queryValid: validMs,
+                ...(validMs ? {} : { failureReason: 'invalid-timestamp-order' }),
+              });
             }
           }
 
@@ -180,6 +216,7 @@ export class WebGpuTimer implements IGpuTimer {
           this.lastPassBreakdown = breakdown;
         })
         .catch(() => {
+          this.readbackErrorCount++;
           slot.state = 'idle';
         });
     }
@@ -191,6 +228,40 @@ export class WebGpuTimer implements IGpuTimer {
 
   getLastPassBreakdown(): Readonly<Record<string, number>> {
     return this.lastPassBreakdown;
+  }
+
+  getQueryLifecycleStats(): GpuQueryLifecycleStats {
+    return {
+      supported: this.available,
+      resolvedCount: this.resolvedCount,
+      validSampleCount: this.validSampleCount,
+      droppedRingFullCount: this.droppedRingFullCount,
+      readbackErrorCount: this.readbackErrorCount,
+    };
+  }
+
+  getPassStats(): GpuPassTimingStats[] {
+    const out: GpuPassTimingStats[] = [];
+    for (const [passName, samples] of this.passSamplesMap.entries()) {
+      if (samples.length === 0) continue;
+      const sorted = samples.slice().sort((a, b) => a - b);
+      const n = sorted.length;
+      const avgMs = sorted.reduce((s, v) => s + v, 0) / n;
+      const q = (p: number) => sorted[Math.max(0, Math.min(n - 1, Math.ceil(p * n) - 1))];
+      out.push({
+        passName,
+        sampleCount: n,
+        avgMs,
+        p50Ms: q(0.5),
+        p95Ms: q(0.95),
+        p99Ms: q(0.99),
+      });
+    }
+    return out;
+  }
+
+  getRawPassSamples(): readonly GpuPassSample[] {
+    return this.rawPassSamples;
   }
 
   dispose(): void {
@@ -222,6 +293,21 @@ export class NullGpuTimer implements IGpuTimer {
   pollResults(): void {}
   getLastFrameGpuMs(): null {
     return null;
+  }
+  getQueryLifecycleStats(): GpuQueryLifecycleStats {
+    return {
+      supported: false,
+      resolvedCount: 0,
+      validSampleCount: 0,
+      droppedRingFullCount: 0,
+      readbackErrorCount: 0,
+    };
+  }
+  getPassStats(): GpuPassTimingStats[] {
+    return [];
+  }
+  getRawPassSamples(): readonly GpuPassSample[] {
+    return [];
   }
   dispose(): void {}
 }

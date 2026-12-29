@@ -1,3 +1,4 @@
+import { buildEnvironmentReport } from '../../core/index.js';
 import {
   escapeHtml,
   formatArchetypeName,
@@ -46,6 +47,16 @@ export class OverviewPage {
     const timestampQueryText = state.deviceReport?.timestampQuery
       ? '支持 (timestamp-query)'
       : 'Unavailable (不伪造 GPU 时间)';
+
+    const envReport = state.deviceReport
+      ? buildEnvironmentReport(state.deviceReport)
+      : null;
+    const envBadgeClass =
+      envReport?.validation.status === 'valid'
+        ? 'badge-green'
+        : envReport?.validation.status === 'warning'
+          ? 'badge-yellow'
+          : 'badge-red';
 
     const isRunning =
       state.benchmarkState === 'preflight' ||
@@ -152,6 +163,18 @@ export class OverviewPage {
                 Lost ${state.errorCounts.deviceLost} · Validation ${state.errorCounts.validationErrors} · Shader ${state.errorCounts.shaderErrors}
               </span>
             </div>
+            ${
+              envReport
+                ? `<div class="kv-row">
+                    <span class="kv-key">环境一致性校验</span>
+                    <span class="kv-val"><span class="badge ${envBadgeClass}">${envReport.validation.status.toUpperCase()}</span>${
+                      envReport.platform.osVersionSource === 'userAgent-frozen'
+                        ? ' <span style="font-size:11.5px; color:var(--text-muted);">macOS UA 版本冻结 (10.15.7 已置 null)</span>'
+                        : ''
+                    }</span>
+                  </div>`
+                : ''
+            }
           </div>
         </div>
 

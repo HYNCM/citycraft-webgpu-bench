@@ -416,7 +416,7 @@ describe('AssessmentRunner state machine, preflight, stop & capacity search', ()
     expect(states).toEqual(['preflight', 'blocked']);
     expect(report.status).toBe('blocked');
     expect(report.verdict).toBe('fail');
-    expect(report.schemaVersion).toBe('1.2.0');
+    expect(report.schemaVersion).toBe('1.3.0');
     expect(report.isRealMeasurement).toBe(true);
     expect(report.stages).toHaveLength(ASSESSMENT_STAGES.length);
   });

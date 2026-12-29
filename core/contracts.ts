@@ -2,6 +2,9 @@ import type {
   CounterSnapshot,
   DeviceReport,
   ErrorCounts,
+  GpuPassSample,
+  GpuPassTimingStats,
+  GpuQueryLifecycleStats,
   MemorySnapshot,
   ScenarioId,
   ScenarioRunConfig,
@@ -109,6 +112,9 @@ export interface IGpuTimer {
   ): GPURenderPassTimestampWrites | GPUComputePassTimestampWrites | undefined;
   pollResults(): void;
   getLastFrameGpuMs(): number | null;
+  getPassStats?(): GpuPassTimingStats[];
+  getQueryLifecycleStats?(): GpuQueryLifecycleStats;
+  getRawPassSamples?(): readonly GpuPassSample[];
   dispose(): void;
 }
 

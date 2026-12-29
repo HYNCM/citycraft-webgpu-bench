@@ -1,5 +1,43 @@
-import type { MemoryBudgetLevel, MemorySnapshot } from '../data/schemas/types.js';
+import type {
+  GpuResourceCategory,
+  MemoryBudgetLevel,
+  MemorySnapshot,
+} from '../data/schemas/types.js';
 import type { GpuResourceKind, GpuResourceRecord, IGpuResourceRegistry } from './contracts.js';
+
+export function inferResourceCategory(
+  kind: GpuResourceKind,
+  label: string,
+  owner: string,
+): GpuResourceCategory {
+  if (kind === 'texture') return 'texture';
+  const l = label.toLowerCase();
+  const o = owner.toLowerCase();
+  if (l.includes('readback') || l.includes('staging')) return 'readback';
+  if (l.includes('chunk') || o.includes('chunk')) return 'streaming';
+  if (l.includes('vb') || l.includes('ib') || l.includes('mesh') || l.includes('plane')) {
+    return 'geometry';
+  }
+  if (l.includes('instance') || l.includes('pedestrian') || l.includes('vehicle')) {
+    return 'instance';
+  }
+  if (l.includes('cull') || l.includes('compute') || o.includes('compute') || o.includes('culler')) {
+    return 'compute';
+  }
+  return 'other';
+}
+
+export interface TrackedResourceSummary {
+  currentTrackedBytes: number;
+  peakTrackedBytes: number;
+  gpuBufferBytes: number;
+  gpuTextureBytes: number;
+  activeBufferCount: number;
+  activeTextureCount: number;
+  resourcesCreated: number;
+  resourcesDestroyed: number;
+  byCategory: Record<GpuResourceCategory, number>;
+}
 
 interface InternalResourceEntry {
   record: GpuResourceRecord;
@@ -18,6 +56,7 @@ export class GpuResourceRegistry implements IGpuResourceRegistry {
 
   private gpuBufferBytes = 0;
   private gpuTextureBytes = 0;
+  private peakTrackedBytes = 0;
   private activeBufferCount = 0;
   private activeTextureCount = 0;
   private resourcesCreated = 0;
@@ -59,6 +98,7 @@ export class GpuResourceRegistry implements IGpuResourceRegistry {
     this.gpuBufferBytes += size;
     this.activeBufferCount += 1;
     this.resourcesCreated += 1;
+    this.updatePeakTrackedBytes();
     return id;
   }
 
@@ -95,7 +135,15 @@ export class GpuResourceRegistry implements IGpuResourceRegistry {
     this.gpuTextureBytes += bytes;
     this.activeTextureCount += 1;
     this.resourcesCreated += 1;
+    this.updatePeakTrackedBytes();
     return id;
+  }
+
+  private updatePeakTrackedBytes(): void {
+    const total = this.gpuBufferBytes + this.gpuTextureBytes;
+    if (total > this.peakTrackedBytes) {
+      this.peakTrackedBytes = total;
+    }
   }
 
   touch(id: number, frameIndex: number): void {
@@ -188,6 +236,37 @@ export class GpuResourceRegistry implements IGpuResourceRegistry {
       resourcesCreated: this.resourcesCreated,
       resourcesDestroyed: this.resourcesDestroyed,
       budgetLevel,
+    };
+  }
+
+  getTrackedResourceSummary(): TrackedResourceSummary {
+    const byCategory: Record<GpuResourceCategory, number> = {
+      geometry: 0,
+      instance: 0,
+      compute: 0,
+      texture: 0,
+      readback: 0,
+      streaming: 0,
+      other: 0,
+    };
+    for (const entry of this.entriesById.values()) {
+      const cat = inferResourceCategory(
+        entry.record.kind,
+        entry.record.label,
+        entry.record.owner,
+      );
+      byCategory[cat] += entry.record.estimatedBytes;
+    }
+    return {
+      currentTrackedBytes: this.gpuBufferBytes + this.gpuTextureBytes,
+      peakTrackedBytes: this.peakTrackedBytes,
+      gpuBufferBytes: this.gpuBufferBytes,
+      gpuTextureBytes: this.gpuTextureBytes,
+      activeBufferCount: this.activeBufferCount,
+      activeTextureCount: this.activeTextureCount,
+      resourcesCreated: this.resourcesCreated,
+      resourcesDestroyed: this.resourcesDestroyed,
+      byCategory,
     };
   }
 

@@ -13,6 +13,8 @@ import {
 import {
   buildAssessmentHtmlReport,
   buildAssessmentScenariosCsv,
+  buildFrameSamplesCsv,
+  buildGpuPassSamplesCsv,
   serializeAssessmentReportJson,
   triggerBrowserDownload,
 } from '../../metrics/index.js';
@@ -71,6 +73,8 @@ export class ReportPage {
         <div class="page-actions">
           <button type="button" class="btn" data-testid="btn-export-json" data-action="export-json">↓ report.json</button>
           <button type="button" class="btn" data-testid="btn-export-csv" data-action="export-csv">↓ scenarios.csv</button>
+          <button type="button" class="btn" data-testid="btn-export-frames-csv" data-action="export-frames-csv">↓ frame-samples.csv</button>
+          <button type="button" class="btn" data-testid="btn-export-gpu-csv" data-action="export-gpu-csv">↓ gpu-pass-samples.csv</button>
           <button type="button" class="btn btn-primary" data-testid="btn-export-html" data-action="export-html">↓ report.html</button>
           <button type="button" class="btn btn-ghost" data-testid="btn-print" data-action="print">打印 / 导出 PDF</button>
         </div>
@@ -191,6 +195,8 @@ export class ReportPage {
             <div class="kv-row"><span class="kv-key">暂停次数 / 时长</span><span class="kv-val tabular-nums">${integrity.pauseCount} 次 / ${formatDuration(integrity.pausedDurationMs)}</span></div>
             <div class="kv-row"><span class="kv-key">Seed</span><span class="kv-val mono tabular-nums">${report.config.seed}</span></div>
             <div class="kv-row"><span class="kv-key">硬件备注</span><span class="kv-val">${escapeHtml(report.config.userProvidedHardwareNotes || '无')}</span></div>
+            <div class="kv-row"><span class="kv-key">环境校验</span><span class="kv-val">${report.environment ? escapeHtml(`${report.environment.validation.status.toUpperCase()} (${report.environment.validation.issues.length} 项提示)`) : '--'}</span></div>
+            <div class="kv-row"><span class="kv-key">异常检测</span><span class="kv-val tabular-nums">${report.anomalies ? `${report.anomalies.length} 项` : '0 项'}</span></div>
             <div class="kv-row"><span class="kv-key">完整性说明</span><span class="kv-val">${escapeHtml(integrity.notes.join('；') || '完整采集，无异常中断')}</span></div>
           </div>
         </div>
@@ -219,6 +225,30 @@ export class ReportPage {
           'text/csv;charset=utf-8',
         );
         this.callbacks.onNotify('已导出 scenarios.csv', 'success');
+      });
+
+    this.container
+      .querySelector('[data-action="export-frames-csv"]')
+      ?.addEventListener('click', () => {
+        const csv = buildFrameSamplesCsv(report);
+        triggerBrowserDownload(
+          `citycraft-frame-samples-${report.reportId}.csv`,
+          csv,
+          'text/csv;charset=utf-8',
+        );
+        this.callbacks.onNotify('已导出 frame-samples.csv', 'success');
+      });
+
+    this.container
+      .querySelector('[data-action="export-gpu-csv"]')
+      ?.addEventListener('click', () => {
+        const csv = buildGpuPassSamplesCsv(report);
+        triggerBrowserDownload(
+          `citycraft-gpu-pass-samples-${report.reportId}.csv`,
+          csv,
+          'text/csv;charset=utf-8',
+        );
+        this.callbacks.onNotify('已导出 gpu-pass-samples.csv', 'success');
       });
 
     this.container

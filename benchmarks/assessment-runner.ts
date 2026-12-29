@@ -1,14 +1,19 @@
 import type { IGpuContext } from '../core/contracts.js';
+import { buildEnvironmentReport } from '../core/environment-profiler.js';
 import type {
+  AnomalyRecord,
   BenchmarkReportV1,
   DeviceReport,
   ErrorCounts,
+  GpuPassSample,
   MemoryBudgetLevel,
   MetricsSnapshot,
+  RawFrameSample,
   ScenarioId,
   ScenarioRunConfig,
   WorkloadCounts,
 } from '../data/schemas/types.js';
+import { detectRepeatAnomalies } from '../metrics/anomaly-detector.js';
 import type { SamplerPhase } from '../metrics/sampler.js';
 import {
   applySafetyMargin,
@@ -886,11 +891,14 @@ export class AssessmentRunner {
       }
     }
 
-    // 3. 2-round Candidate Verification
+    // 3. 3-round Candidate Verification
     if (!this.stopRequested && bestPassingScale !== null) {
       await runStep(bestPassingScale, 'verify-1', targetFps, budgetMs);
       if (!this.stopRequested) {
         await runStep(bestPassingScale, 'verify-2', targetFps, budgetMs);
+      }
+      if (!this.stopRequested) {
+        await runStep(bestPassingScale, 'verify-3', targetFps, budgetMs);
       }
     }
 
@@ -1114,8 +1122,62 @@ export class AssessmentRunner {
       verdict = 'pass';
     }
 
+    const deviceReport = this.deps.gpu?.deviceReport ?? fallbackDeviceReport();
+    const environment = buildEnvironmentReport(deviceReport, {
+      deviceLost: deviceLostCount > 0,
+      userProvided: config.userProvidedHardwareNotes
+        ? { gpuModel: config.userProvidedHardwareNotes }
+        : undefined,
+    });
+
+    const anomalies: AnomalyRecord[] = [];
+    let configuredDurationMs = 0;
+    let actualDurationMs = 0;
+    let totalValidFrames = 0;
+    let totalDroppedFrames = 0;
+    let stagesWithDurationMismatch = 0;
+    const rawFrameSamples: RawFrameSample[] = [];
+    const gpuPassSamples: GpuPassSample[] = [];
+
+    for (const s of stages) {
+      const rep = s.report;
+      if (!rep) continue;
+      if (rep.phaseTiming) {
+        configuredDurationMs += rep.phaseTiming.configuredDurationMs;
+        actualDurationMs += rep.phaseTiming.actualDurationMs;
+        totalValidFrames += rep.phaseTiming.validSampleCount;
+        totalDroppedFrames += rep.phaseTiming.droppedSampleCount;
+      }
+      const stageAnomalies = detectRepeatAnomalies({
+        scope: s.id,
+        phaseTiming: rep.phaseTiming,
+        frameTimeP95Ms: s.frameTimeP95Ms,
+        frameTimeP99Ms: s.frameTimeP99Ms,
+        gpuQueryStats: rep.gpuQueryStats,
+        minValidSamples: config.mode === 'quick' ? 5 : 15,
+        aborted: s.status === 'incomplete' || s.status === 'skipped',
+      });
+      if (stageAnomalies.some((a) => a.code === 'DURATION_MISMATCH')) {
+        stagesWithDurationMismatch++;
+      }
+      anomalies.push(...stageAnomalies);
+
+      if (rep.rawFrameSamples && rawFrameSamples.length < 2000) {
+        const take = Math.min(rep.rawFrameSamples.length, 2000 - rawFrameSamples.length);
+        for (let k = 0; k < take; k++) {
+          rawFrameSamples.push(rep.rawFrameSamples[k]!);
+        }
+      }
+      if (rep.gpuPassSamples && gpuPassSamples.length < 2000) {
+        const take = Math.min(rep.gpuPassSamples.length, 2000 - gpuPassSamples.length);
+        for (let k = 0; k < take; k++) {
+          gpuPassSamples.push(rep.gpuPassSamples[k]!);
+        }
+      }
+    }
+
     const report: AssessmentReportV1 = {
-      schemaVersion: '1.2.0',
+      schemaVersion: '1.3.0',
       isRealMeasurement: true,
       reportId: input.reportId,
       runId: input.runId,
@@ -1125,13 +1187,33 @@ export class AssessmentRunner {
       finishedAt,
       durationMs,
       verdict,
-      deviceReport: this.deps.gpu?.deviceReport ?? fallbackDeviceReport(),
+      deviceReport,
+      environment,
       preflight,
       config,
       stages,
       capacityAssessment,
       diagnostics,
       integrity,
+      timingIntegrity: {
+        configuredDurationMs,
+        actualDurationMs,
+        totalValidFrames,
+        totalDroppedFrames,
+        stagesWithDurationMismatch,
+      },
+      anomalies,
+      resourceUsage: {
+        trackedGpuBytesPeak: input.peakGpuBytes,
+        note: '仅统计应用内已追踪的 WebGPU Buffer/Texture 估算占用，不等同于系统物理显存总量。',
+      },
+      rawSamples: {
+        available: rawFrameSamples.length > 0 || gpuPassSamples.length > 0,
+        frameSampleCount: rawFrameSamples.length,
+        gpuPassSampleCount: gpuPassSamples.length,
+        frameSamples: rawFrameSamples,
+        gpuPassSamples,
+      },
       summary: {
         overallFpsP50: percentileMedian(fpsValues),
         overallFrameTimeP95Ms: percentileMedian(p95Values),
@@ -1176,16 +1258,24 @@ export class AssessmentRunner {
 
     const verify1 = archSteps.find((s) => s.phase === 'verify-1');
     const verify2 = archSteps.find((s) => s.phase === 'verify-2');
+    const verify3 = archSteps.find((s) => s.phase === 'verify-3');
+    const verifyRounds = [verify1, verify2, verify3].filter(Boolean);
     const verify1Passed = Boolean(verify1?.passed);
     const verify2Passed = Boolean(verify2?.passed);
+    const verifyDisagreed =
+      verifyRounds.length >= 2 &&
+      verifyRounds.some((v) => v!.passed) &&
+      verifyRounds.some((v) => !v!.passed);
 
-    const status = evaluateCapacityStatus({
-      hasUpperFail,
-      verify1Passed,
-      verify2Passed,
-      bestPassingScale: bestPassingStep ? bestPassingStep.scaleFactor : null,
-      invalidated,
-    });
+    const status: CapacityStatus = verifyDisagreed
+      ? 'unstable'
+      : evaluateCapacityStatus({
+          hasUpperFail,
+          verify1Passed,
+          verify2Passed,
+          bestPassingScale: bestPassingStep ? bestPassingStep.scaleFactor : null,
+          invalidated,
+        });
 
     const measuredCounts = bestPassingStep ? bestPassingStep.counts : null;
     const measuredStable = measuredCounts
@@ -1216,12 +1306,14 @@ export class AssessmentRunner {
       verifiedScaleFactor: bestPassingStep ? bestPassingStep.scaleFactor : null,
       stopReason:
         status === 'confirmed'
-          ? '找到上限拐点并通过两轮候选复验'
-          : status === 'at-least'
-            ? '所有已测档位均通过（尚未触及上限拐点或未完成两轮复验）'
-            : status === 'not-reached'
-              ? '最低测试档位未达到 30 FPS (P95 <= 33.33ms) 门槛'
-              : '测试中断或环境干扰导致容量结果无效',
+          ? '找到上限拐点并通过候选复验'
+          : status === 'unstable'
+            ? '候选规模多轮复验结果不一致（unstable），建议降档或重测'
+            : status === 'at-least'
+              ? '所有已测档位均通过（尚未触及上限拐点或未完成多轮复验）'
+              : status === 'not-reached'
+                ? '最低测试档位未达到 30 FPS (P95 <= 33.33ms) 门槛'
+                : '测试中断或环境干扰导致容量结果无效',
     };
 
     const byArchetype: Partial<Record<CityArchetypeId, FpsTierRecommendation>> = {

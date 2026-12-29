@@ -2,6 +2,8 @@ import type {
   CounterSnapshot,
   ErrorCounts,
   MemorySnapshot,
+  PhaseTiming,
+  RawFrameSample,
 } from '../data/schemas/types.js';
 import { type ExtendedFrameStats, FrameTimingStore } from './frame-timing.js';
 
@@ -31,7 +33,9 @@ export interface SoakCheckpoint {
 export interface RepeatSampleResult {
   repeatIndex: number;
   durationSeconds: number;
+  phaseTiming?: PhaseTiming;
   frameStats: ExtendedFrameStats;
+  rawFrameSamples?: readonly RawFrameSample[];
   peakEstimatedGpuBytes: number;
   finalMemory: MemorySnapshot;
   totalBufferUploadBytes: number;
@@ -44,9 +48,15 @@ export interface RepeatSampleResult {
 
 export interface SamplerFrameInput {
   nowMs: number;
+  frameId?: number;
   frameTimeMs: number;
   cpuMainMs: number;
+  cpuCommandEncodeMs?: number | null;
+  cpuSubmitCallMs?: number | null;
   gpuFrameMs: number | null;
+  isValid?: boolean;
+  invalidReason?: string;
+  pausedDurationMs?: number;
   counters: CounterSnapshot;
   memory: MemorySnapshot;
   errors: ErrorCounts;
@@ -92,8 +102,11 @@ export class BenchmarkSampler {
   private phase: SamplerPhase = 'idle';
   private currentRepeat = 0;
   private phaseStartMs = 0;
+  private lastFrameNowMs = 0;
   private lastCheckpointMs = 0;
   private checkpointMinuteIndex = 0;
+  private repeatPausedMs = 0;
+  private repeatExcludedMs = 0;
 
   private repeatUploadBytes = 0;
   private repeatDrawCalls = 0;
@@ -128,9 +141,10 @@ export class BenchmarkSampler {
     if (this.phase === 'completed' || this.phase === 'idle') {
       return;
     }
-    if (this.phase === 'sampling' && this.repeatStore.getSampleCount() > 0) {
-      const actualSeconds = Math.max(0.001, (this.lastCheckpointMs > this.phaseStartMs ? this.lastCheckpointMs : this.phaseStartMs) / 1000);
-      this.finalizeCurrentRepeat(actualSeconds);
+    if (this.phase === 'sampling' && (this.repeatStore.getSampleCount() > 0 || this.repeatStore.getRawSamples().length > 0)) {
+      const endMs = this.lastFrameNowMs > this.phaseStartMs ? this.lastFrameNowMs : this.phaseStartMs;
+      const actualSeconds = Math.max(0.001, (endMs - this.phaseStartMs) / 1000);
+      this.finalizeCurrentRepeat(actualSeconds, endMs);
     }
     this.phase = 'stopped';
   }
@@ -145,7 +159,10 @@ export class BenchmarkSampler {
     this.repeatTriangles = 0;
     this.repeatFrameCount = 0;
     this.peakGpuBytes = 0;
+    this.repeatPausedMs = 0;
+    this.repeatExcludedMs = 0;
     this.phaseStartMs = nowMs;
+    this.lastFrameNowMs = nowMs;
     this.lastCheckpointMs = nowMs;
 
     if (this.config.warmupSeconds > 0) {
@@ -180,6 +197,7 @@ export class BenchmarkSampler {
       return this.phase;
     }
 
+    this.lastFrameNowMs = input.nowMs;
     const elapsedSec = (input.nowMs - this.phaseStartMs) / 1000;
 
     if (this.phase === 'warmup') {
@@ -194,9 +212,28 @@ export class BenchmarkSampler {
       }
     }
 
+    if (typeof input.pausedDurationMs === 'number' && Number.isFinite(input.pausedDurationMs)) {
+      this.repeatPausedMs = Math.max(this.repeatPausedMs, input.pausedDurationMs);
+    }
+
     // Sampling phase
-    this.repeatStore.record(input.frameTimeMs, input.cpuMainMs, input.gpuFrameMs);
-    this.checkpointStore.record(input.frameTimeMs, input.cpuMainMs, input.gpuFrameMs);
+    this.repeatStore.record(input.frameTimeMs, input.cpuMainMs, input.gpuFrameMs, {
+      frameId: input.frameId,
+      timestampMs: input.nowMs,
+      cpuCommandEncodeMs: input.cpuCommandEncodeMs ?? null,
+      cpuSubmitCallMs: input.cpuSubmitCallMs ?? null,
+      isValid: input.isValid,
+      invalidReason: input.invalidReason,
+    });
+    this.checkpointStore.record(input.frameTimeMs, input.cpuMainMs, input.gpuFrameMs, {
+      frameId: input.frameId,
+      timestampMs: input.nowMs,
+      isValid: input.isValid,
+      invalidReason: input.invalidReason,
+    });
+    if (input.isValid === false || (input.isValid === undefined && input.frameTimeMs > 250)) {
+      this.repeatExcludedMs += Math.max(0, input.frameTimeMs);
+    }
 
     this.repeatUploadBytes += input.counters.bufferUploadBytes;
     this.repeatDrawCalls += input.counters.drawCalls;
@@ -233,7 +270,7 @@ export class BenchmarkSampler {
 
     const samplingElapsedSec = (input.nowMs - this.phaseStartMs) / 1000;
     if (samplingElapsedSec >= this.config.durationSeconds) {
-      this.finalizeCurrentRepeat(samplingElapsedSec);
+      this.finalizeCurrentRepeat(samplingElapsedSec, input.nowMs);
       this.currentRepeat++;
       if (this.currentRepeat >= this.config.repeats) {
         this.phase = 'completed';
@@ -245,13 +282,30 @@ export class BenchmarkSampler {
     return this.phase;
   }
 
-  private finalizeCurrentRepeat(actualDurationSeconds: number): void {
+  private finalizeCurrentRepeat(actualDurationSeconds: number, endedAtMs: number): void {
     const safeDuration = Math.max(0.001, actualDurationSeconds);
     const frameCount = Math.max(1, this.repeatFrameCount);
+    const frameStats = this.repeatStore.computeStats();
+    const actualDurationMs = safeDuration * 1000;
+    const phaseTiming: PhaseTiming = {
+      startedAtMs: this.phaseStartMs,
+      endedAtMs,
+      configuredDurationMs: this.config.durationSeconds * 1000,
+      actualDurationMs,
+      activeSamplingDurationMs: Math.max(0, actualDurationMs - this.repeatExcludedMs),
+      pausedDurationMs: this.repeatPausedMs,
+      excludedDurationMs: this.repeatExcludedMs,
+      sampleCount: frameStats.validSampleCount + frameStats.droppedSampleCount,
+      validSampleCount: frameStats.validSampleCount,
+      droppedSampleCount: frameStats.droppedSampleCount,
+    };
+
     this.completedRepeats.push({
       repeatIndex: this.currentRepeat,
       durationSeconds: safeDuration,
-      frameStats: this.repeatStore.computeStats(),
+      phaseTiming,
+      frameStats,
+      rawFrameSamples: this.repeatStore.getRawSamples().slice(),
       peakEstimatedGpuBytes: this.peakGpuBytes,
       finalMemory: cloneMemorySnapshot(this.lastMemory),
       totalBufferUploadBytes: this.repeatUploadBytes,

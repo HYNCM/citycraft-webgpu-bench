@@ -13,6 +13,12 @@ export {
   CpuTimer,
   type CpuTimingSnapshot,
 } from './cpu-timing.js';
+export {
+  detectCeilingScalingAnomalies,
+  detectRepeatAnomalies,
+  type CeilingStepLike,
+  type RepeatAnomalyInput,
+} from './anomaly-detector.js';
 export { CounterTracker } from './counters.js';
 export {
   buildMemorySnapshot,
@@ -66,11 +72,14 @@ export {
   buildAssessmentReportV1,
   buildAssessmentScenariosCsv,
   buildAssessmentSummaryStats,
+  buildFrameSamplesCsv,
+  buildGpuPassSamplesCsv,
   evaluateAssessmentVerdict,
   LATEST_ASSESSMENT_STORAGE_KEY,
   loadLatestAssessmentReport,
   saveLatestAssessmentReport,
   serializeAssessmentReportJson,
+  validateAssessmentReport,
   type AssessmentScreenshot,
   type BuildAssessmentReportInput,
   type EvaluateAssessmentVerdictInput,

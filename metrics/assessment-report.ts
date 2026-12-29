@@ -1,3 +1,4 @@
+import { buildEnvironmentReport } from '../core/environment-profiler.js';
 import type { ErrorCounts } from '../data/schemas/types.js';
 import type {
   AssessmentConfig,
@@ -213,8 +214,12 @@ export function buildAssessmentReportV1(
   const summary =
     input.summary ?? buildAssessmentSummaryStats(input.stages, input.preflight);
 
+  const environment = buildEnvironmentReport(input.deviceReport, {
+    deviceLost: summary.deviceLostCount > 0,
+  });
+
   return {
-    schemaVersion: '1.2.0',
+    schemaVersion: '1.3.0',
     isRealMeasurement: true,
     reportId: input.reportId ?? createReportId(input.runId),
     runId: input.runId,
@@ -225,14 +230,121 @@ export function buildAssessmentReportV1(
     durationMs,
     verdict,
     deviceReport: input.deviceReport,
+    environment,
     preflight: input.preflight,
     config: input.config,
     stages: [...input.stages],
     capacityAssessment: input.capacityAssessment,
     diagnostics: input.diagnostics,
     integrity: input.integrity,
+    resourceUsage: {
+      trackedGpuBytesPeak: summary.estimatedGpuResourceBytesPeak ?? 0,
+      note: '仅统计应用内已追踪的 WebGPU Buffer/Texture 估算占用，不等同于系统物理显存总量。',
+    },
     summary,
   };
+}
+
+export function validateAssessmentReport(report: AssessmentReportV1): {
+  valid: boolean;
+  issues: string[];
+} {
+  const issues: string[] = [];
+  if (report.schemaVersion !== '1.2.0' && report.schemaVersion !== '1.3.0') {
+    issues.push(`Unsupported schemaVersion: ${String(report.schemaVersion)}`);
+  }
+  if (report.isRealMeasurement !== true) {
+    issues.push('isRealMeasurement must be true');
+  }
+  if (!report.reportId || !report.runId) {
+    issues.push('Missing reportId or runId');
+  }
+  if (!Array.isArray(report.stages) || report.stages.length === 0) {
+    issues.push('stages array is empty');
+  }
+  if (report.environment?.validation?.status === 'invalid') {
+    issues.push('Environment validation status is invalid');
+  }
+  if (
+    report.timingIntegrity &&
+    report.timingIntegrity.stagesWithDurationMismatch > 0
+  ) {
+    issues.push(
+      `${report.timingIntegrity.stagesWithDurationMismatch} stage(s) had sampling duration mismatch`,
+    );
+  }
+  return {
+    valid: issues.length === 0,
+    issues,
+  };
+}
+
+export function buildFrameSamplesCsv(report: AssessmentReportV1): string {
+  const headers = [
+    'stageId',
+    'frameId',
+    'timestampMs',
+    'frameIntervalMs',
+    'cpuMainWorkMs',
+    'cpuCommandEncodeMs',
+    'cpuSubmitCallMs',
+    'gpuPassDurationMs',
+    'isValid',
+    'invalidReason',
+  ];
+  const lines: string[] = [headers.join(',')];
+  for (const stage of report.stages) {
+    const samples = stage.report?.rawFrameSamples ?? [];
+    for (const s of samples) {
+      lines.push(
+        [
+          stage.id,
+          s.frameId,
+          s.timestampMs.toFixed(3),
+          s.frameIntervalMs.toFixed(3),
+          s.cpuMainWorkMs !== null ? s.cpuMainWorkMs.toFixed(3) : null,
+          s.cpuCommandEncodeMs !== null ? s.cpuCommandEncodeMs.toFixed(3) : null,
+          s.cpuSubmitCallMs !== null ? s.cpuSubmitCallMs.toFixed(3) : null,
+          s.gpuPassDurationMs !== null ? s.gpuPassDurationMs.toFixed(3) : null,
+          s.isValid,
+          s.invalidReason ?? '',
+        ]
+          .map(csvEscape)
+          .join(','),
+      );
+    }
+  }
+  return lines.join('\n');
+}
+
+export function buildGpuPassSamplesCsv(report: AssessmentReportV1): string {
+  const headers = [
+    'stageId',
+    'sampleId',
+    'passName',
+    'durationMs',
+    'queryValid',
+    'failureReason',
+  ];
+  const lines: string[] = [headers.join(',')];
+  for (const stage of report.stages) {
+    const samples = stage.report?.gpuPassSamples ?? [];
+    for (const s of samples) {
+      lines.push(
+        [
+          stage.id,
+          s.sampleId,
+          s.passName,
+          s.durationMs !== null ? s.durationMs.toFixed(4) : null,
+          s.queryValid,
+          s.failureReason ?? '',
+        ]
+          .map(csvEscape)
+          .join(','),
+      );
+    }
+  }
+  return lines.join('\n');
 }
 
 export function serializeAssessmentReportJson(report: AssessmentReportV1): string {
@@ -337,6 +449,8 @@ function formatCapacityStatusLabel(status: CapacityStatus): string {
   switch (status) {
     case 'confirmed':
       return 'CONFIRMED · 已确认上界';
+    case 'unstable':
+      return 'UNSTABLE · 复验波动';
     case 'at-least':
       return 'AT-LEAST · 至少达到（未触及上限）';
     case 'not-reached':
@@ -807,6 +921,23 @@ export function buildAssessmentHtmlReport(
           <div class="kpi-value">${report.integrity.throttledFrameCount} / ${report.integrity.visibilityInterruptionCount}</div>
         </div>
       </div>
+      ${
+        report.environment
+          ? `<p class="subtitle" style="margin-top:12px;">环境校验: <code>${escapeHtml(report.environment.validation.status.toUpperCase())}</code>${
+              report.environment.validation.issues.length > 0
+                ? ` · ${report.environment.validation.issues.map((i) => escapeHtml(i.code)).join(', ')}`
+                : ''
+            } · Tracked GPU Peak: <strong>${report.resourceUsage ? `${(report.resourceUsage.trackedGpuBytesPeak / (1024 * 1024)).toFixed(1)} MB` : 'N/A'}</strong></p>`
+          : ''
+      }
+      ${
+        report.anomalies && report.anomalies.length > 0
+          ? `<div class="notice-box" style="margin-top:12px;"><strong>异常检测 (${report.anomalies.length}):</strong><ul>${report.anomalies
+              .slice(0, 8)
+              .map((a) => `<li><code>${escapeHtml(a.code)}</code> ${escapeHtml(a.message)}</li>`)
+              .join('')}</ul></div>`
+          : ''
+      }
     </section>
   </div>
 </body>
@@ -940,7 +1071,7 @@ export function loadLatestAssessmentReport(
     }
     const parsed = JSON.parse(raw) as AssessmentReportV1;
     return parsed &&
-      parsed.schemaVersion === '1.2.0' &&
+      (parsed.schemaVersion === '1.2.0' || parsed.schemaVersion === '1.3.0') &&
       parsed.isRealMeasurement === true &&
       Array.isArray(parsed.stages)
       ? parsed

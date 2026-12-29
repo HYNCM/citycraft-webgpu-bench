@@ -2,11 +2,15 @@ import type {
   BenchmarkReportV1,
   DeviceReport,
   ErrorCounts,
+  GpuPassSample,
+  GpuPassTimingStats,
+  GpuQueryLifecycleStats,
   ScenarioId,
   ScenarioRunConfig,
   WorkloadProfile,
 } from '../data/schemas/types.js';
 import type { ScenarioWorkloadStats } from '../core/contracts.js';
+import type { CpuTimingSnapshot } from './cpu-timing.js';
 import type { RepeatSampleResult } from './sampler.js';
 
 export interface BuildReportInput {
@@ -18,6 +22,10 @@ export interface BuildReportInput {
   config: ScenarioRunConfig;
   workload: ScenarioWorkloadStats;
   repeatResult: RepeatSampleResult;
+  cpuSnapshot?: CpuTimingSnapshot;
+  gpuPassStats?: GpuPassTimingStats[];
+  gpuQueryStats?: GpuQueryLifecycleStats;
+  gpuPassSamples?: readonly GpuPassSample[];
 }
 
 function extractGpuName(deviceReport: DeviceReport): string {
@@ -80,6 +88,22 @@ export function buildBenchmarkReportV1(input: BuildReportInput): BenchmarkReport
       bufferUploadBytesPerSecond: repeatResult.bufferUploadBytesPerSecond,
     },
     errors: { ...repeatResult.errors },
+    ...(repeatResult.phaseTiming ? { phaseTiming: repeatResult.phaseTiming } : {}),
+    cpuBreakdown: {
+      mainWorkP95Ms: stats.cpuMainP95Ms,
+      commandEncodeP95Ms: stats.cpuEncodeP95Ms,
+      submitCallP95Ms: stats.cpuSubmitP95Ms,
+      workerMs: input.cpuSnapshot?.workerMs ?? 0,
+      longTaskCount: input.cpuSnapshot?.longTaskCount ?? 0,
+    },
+    ...(input.gpuPassStats ? { gpuPassStats: input.gpuPassStats } : {}),
+    ...(input.gpuQueryStats ? { gpuQueryStats: input.gpuQueryStats } : {}),
+    ...(repeatResult.rawFrameSamples
+      ? { rawFrameSamples: [...repeatResult.rawFrameSamples] }
+      : {}),
+    ...(input.gpuPassSamples
+      ? { gpuPassSamples: [...input.gpuPassSamples] }
+      : {}),
   };
 }
 

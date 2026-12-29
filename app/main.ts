@@ -87,7 +87,7 @@ function isValidAssessmentReport(data: unknown): data is AssessmentReportV1 {
   }
   const candidate = data as Partial<AssessmentReportV1>;
   return (
-    candidate.schemaVersion === '1.2.0' &&
+    (candidate.schemaVersion === '1.2.0' || candidate.schemaVersion === '1.3.0') &&
     candidate.isRealMeasurement === true &&
     Array.isArray(candidate.stages)
   );

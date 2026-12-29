@@ -1,9 +1,13 @@
+import type { EnvironmentReport } from '../core/environment-profiler.js';
 import type {
+  AnomalyRecord,
   BenchmarkReportV1,
   DeviceReport,
   ErrorCounts,
+  GpuPassSample,
   MemoryBudgetLevel,
   QualityTier,
+  RawFrameSample,
   ScenarioId,
   WorkloadCounts,
 } from '../data/schemas/types.js';
@@ -30,7 +34,7 @@ export type TestModePreset = 'quick' | 'standard' | 'full' | 'custom';
 
 export type AssessmentVerdict = 'pass' | 'warn' | 'fail' | 'incomplete' | 'invalid';
 
-export type CapacityStatus = 'confirmed' | 'at-least' | 'not-reached' | 'invalid';
+export type CapacityStatus = 'confirmed' | 'at-least' | 'not-reached' | 'unstable' | 'invalid';
 
 export type BottleneckCategory =
   | 'cpu-submission'
@@ -161,7 +165,7 @@ export interface CapacityBudget {
 export interface CapacitySearchStep {
   stepIndex: number;
   archetypeId: CityArchetypeId;
-  phase: 'coarse' | 'refine' | 'verify-1' | 'verify-2';
+  phase: 'coarse' | 'refine' | 'verify-1' | 'verify-2' | 'verify-3';
   scaleFactor: number;
   counts: WorkloadCounts;
   targetFps: number;
@@ -268,7 +272,7 @@ export interface AssessmentSummaryStats {
 }
 
 export interface AssessmentReportV1 {
-  schemaVersion: '1.2.0';
+  schemaVersion: '1.2.0' | '1.3.0';
   isRealMeasurement: true;
   reportId: string;
   runId: string;
@@ -279,12 +283,32 @@ export interface AssessmentReportV1 {
   durationMs: number;
   verdict: AssessmentVerdict;
   deviceReport: DeviceReport;
+  environment?: EnvironmentReport;
   preflight: PreflightResult;
   config: AssessmentConfig;
   stages: AssessmentStageRecord[];
   capacityAssessment: CapacityAssessment;
   diagnostics: DiagnosticsReport;
   integrity: IntegrityReport;
+  timingIntegrity?: {
+    configuredDurationMs: number;
+    actualDurationMs: number;
+    totalValidFrames: number;
+    totalDroppedFrames: number;
+    stagesWithDurationMismatch: number;
+  };
+  anomalies?: AnomalyRecord[];
+  resourceUsage?: {
+    trackedGpuBytesPeak: number;
+    note: string;
+  };
+  rawSamples?: {
+    available: boolean;
+    frameSampleCount: number;
+    gpuPassSampleCount: number;
+    frameSamples: RawFrameSample[];
+    gpuPassSamples: GpuPassSample[];
+  };
   summary: AssessmentSummaryStats;
 }
 

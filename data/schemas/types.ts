@@ -7,6 +7,89 @@ export type WorkloadProfile = 'small' | 'target' | 'extreme' | 'quick' | 'soak';
 
 export type QualityTier = 'standard' | 'realistic-game';
 
+export type ScenarioKind =
+  | 'render'
+  | 'compute'
+  | 'allocation'
+  | 'upload'
+  | 'streaming'
+  | 'integrated';
+
+export type V13CapacityStatus =
+  | 'capacity-found'
+  | 'safe-cap-reached'
+  | 'resource-cap-reached'
+  | 'unstable'
+  | 'incomplete'
+  | 'invalid';
+
+export type GpuResourceCategory =
+  | 'geometry'
+  | 'instance'
+  | 'compute'
+  | 'texture'
+  | 'readback'
+  | 'streaming'
+  | 'other';
+
+export interface PhaseTiming {
+  startedAtMs: number;
+  endedAtMs: number;
+  configuredDurationMs: number;
+  actualDurationMs: number;
+  activeSamplingDurationMs: number;
+  pausedDurationMs: number;
+  excludedDurationMs: number;
+  sampleCount: number;
+  validSampleCount: number;
+  droppedSampleCount: number;
+}
+
+export interface RawFrameSample {
+  frameId: number;
+  timestampMs: number;
+  frameIntervalMs: number;
+  cpuMainWorkMs: number | null;
+  cpuCommandEncodeMs: number | null;
+  cpuSubmitCallMs: number | null;
+  gpuPassDurationMs: number | null;
+  isValid: boolean;
+  invalidReason?: string;
+}
+
+export interface GpuPassSample {
+  sampleId: number;
+  passName: string;
+  durationMs: number | null;
+  queryValid: boolean;
+  failureReason?: string;
+}
+
+export interface GpuPassTimingStats {
+  passName: string;
+  sampleCount: number;
+  avgMs: number;
+  p50Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+}
+
+export interface GpuQueryLifecycleStats {
+  supported: boolean;
+  resolvedCount: number;
+  validSampleCount: number;
+  droppedRingFullCount: number;
+  readbackErrorCount: number;
+}
+
+export interface AnomalyRecord {
+  code: string;
+  severity: 'warning' | 'error';
+  scope: string;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
 export type ScenarioId =
   | '00-device-baseline'
   | '01-draw-submit'
@@ -305,4 +388,16 @@ export interface BenchmarkReportV1 {
     bufferUploadBytesPerSecond: number;
   };
   errors: ErrorCounts;
+  phaseTiming?: PhaseTiming;
+  cpuBreakdown?: {
+    mainWorkP95Ms: number;
+    commandEncodeP95Ms: number;
+    submitCallP95Ms: number;
+    workerMs: number;
+    longTaskCount: number;
+  };
+  gpuPassStats?: GpuPassTimingStats[];
+  gpuQueryStats?: GpuQueryLifecycleStats;
+  rawFrameSamples?: RawFrameSample[];
+  gpuPassSamples?: GpuPassSample[];
 }

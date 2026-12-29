@@ -394,7 +394,7 @@ describe('evaluateAssessmentVerdict', () => {
 describe('assessment report serialization & exports', () => {
   it('builds AssessmentReportV1 and serializes valid JSON', () => {
     const report = makeFullReport();
-    expect(report.schemaVersion).toBe('1.2.0');
+    expect(report.schemaVersion).toBe('1.3.0');
     expect(report.isRealMeasurement).toBe(true);
     expect(report.verdict).toBe('pass');
     expect(report.summary.completedStageCount).toBe(3);
@@ -466,7 +466,7 @@ describe('assessment report serialization & exports', () => {
 
     const loaded = loadLatestAssessmentReport(mockStorage);
     expect(loaded?.runId).toBe(report.runId);
-    expect(loaded?.schemaVersion).toBe('1.2.0');
+    expect(loaded?.schemaVersion).toBe('1.3.0');
 
     expect(saveLatestAssessmentReport(report, undefined)).toBe(false);
     expect(loadLatestAssessmentReport(undefined)).toBeNull();
